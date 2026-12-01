@@ -16,6 +16,9 @@ local marker = vim.fs.joinpath(root, 'build', '.release')  -- the release versio
 
 M.root = root
 
+-- Where release assets are downloaded from, one folder per tag. The plugin tests point it at a local folder.
+M.releases = ('https://github.com/%s/releases/download'):format(repository)
+
 -- The name of the LSP config to restart once an executable lands. lsp/shaderlab_ls.lua overwrites it with its own
 -- file name, so a renamed copy restarts itself; until something enables that name, restarting is a no-op anyway.
 M.name = 'shaderlab_ls'
@@ -191,14 +194,13 @@ end
 -- Releases carry a binary for the platforms CI builds, so a checkout does not oblige anyone to install a C++
 -- toolchain to get a diagnostic. Set vim.g.shaderlab_ls_download = false to always build from the checkout instead.
 local function release_version()
-  local ok, text = pcall(vim.fn.readfile, vim.fs.joinpath(root, 'CMakeLists.txt'))
+  local ok, lines = pcall(vim.fn.readfile, vim.fs.joinpath(root, 'CMakeLists.txt'))
   if not ok then return nil end
-  for _, line in ipairs(text) do
-    -- The project() line, so a three-part cmake_minimum_required cannot answer for it.
-    if line:find('project(', 1, true) then
-      local version = line:match 'VERSION%s+(%d+%.%d+%.%d+)'
-      if version then return version end
-    end
+  -- The project() call, so a three-part cmake_minimum_required cannot answer for it. The whole call, however it is
+  -- spread over lines, and in any case, as CMake reads command names.
+  local text = table.concat(lines, '\n'):gsub('#[^\n]*', '')
+  for name, arguments in text:gmatch '([%w_]+)%s*(%b())' do
+    if name:lower() == 'project' then return arguments:match 'VERSION%s+(%d+%.%d+%.%d+)' end
   end
 end
 
@@ -221,14 +223,20 @@ end
 local function download(version, done)
   local asset = asset_for(version)
   if not asset then return done(false, 'no released binary for this platform') end
-  local base = ('https://github.com/%s/releases/download/v%s'):format(repository, version)
+  local base = ('%s/v%s'):format(M.releases, version)
   local scratch = vim.fn.tempname()
   vim.fn.mkdir(scratch, 'p')
   local archive = vim.fs.joinpath(scratch, asset)
   local sums = vim.fs.joinpath(scratch, 'SHA256SUMS')
   vim.notify('shaderlab-ls: downloading ' .. asset)
-  local fetch = { 'curl', '-sfL', '--retry', '2', '-o', archive, base .. '/' .. asset, '-o', sums, base .. '/SHA256SUMS' }
-  vim.system(fetch, { text = true }, function(result)
+  -- A network that drops packets silently would otherwise hold curl, and with it every server start this session,
+  -- for good: curl gives up on a connection that does not open or a transfer that stalls for a minute, and the
+  -- whole attempt has a ceiling besides.
+  local fetch = {
+    'curl', '-sfL', '--retry', '2', '--connect-timeout', '30', '--speed-limit', '1', '--speed-time', '60',
+    '-o', archive, base .. '/' .. asset, '-o', sums, base .. '/SHA256SUMS',
+  }
+  vim.system(fetch, { text = true, timeout = 10 * 60 * 1000 }, function(result)
     vim.schedule(function()
       if result.code ~= 0 then return done(false, 'could not download ' .. asset) end
       local handle = io.open(archive, 'rb')
@@ -255,12 +263,30 @@ local function download(version, done)
       vim.system(unpack, { text = true }, function(unpacked)
         vim.schedule(function()
           if unpacked.code ~= 0 or not vim.uv.fs_stat(built) then
+            pcall(vim.uv.fs_unlink, built)
             restore_aside()
             return done(false, 'could not unpack ' .. asset)
           end
-          discard_aside()
-          pcall(vim.fn.writefile, { version }, marker)
-          done(true)
+          -- Unpacking is not running. A Linux binary links against the glibc of the runner that built it, and an
+          -- older distribution cannot load it; kept, it would be current from here on and fail at every start.
+          -- Running it once is what tells, and a build is the fallback.
+          local ran, started = pcall(vim.system, { built, '--version' }, { text = true, timeout = 10000 }, function(checked)
+            vim.schedule(function()
+              if checked.code ~= 0 then
+                pcall(vim.uv.fs_unlink, built)
+                restore_aside()
+                return done(false, ('the released %s does not run here (exit %d)'):format(asset, checked.code))
+              end
+              discard_aside()
+              pcall(vim.fn.writefile, { version }, marker)
+              done(true)
+            end)
+          end)
+          if not ran then
+            pcall(vim.uv.fs_unlink, built)
+            restore_aside()
+            done(false, ('the released %s does not run here: %s'):format(asset, started))
+          end
         end)
       end)
     end)
