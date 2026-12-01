@@ -531,15 +531,18 @@ void Server::includersChanged() {
 void Server::reanalyze(const std::string &uri) {
   std::string text;
   int version = 0;
+  std::shared_ptr<const Analysis> basis;
   {
     std::lock_guard lock(documentsMutex_);
     auto it = documents_.find(uri);
     if (it == documents_.end())
       return;
-    text = it->second.analysis->text;
+    basis = it->second.analysis;
+    text = basis->text;
     version = it->second.version;
   }
-  openOrChange(uri, version, std::move(text));
+  // This runs on the indexing thread as well as the main one, so an edit may be taken in while it analyzes.
+  openOrChange(uri, version, std::move(text), std::move(basis));
 }
 json Server::codeActions(const Analysis &analysis, const std::string &uri, const json &params) {
   json actions = json::array();
@@ -885,7 +888,7 @@ AnalyzeOptions Server::analyzeOptions(const std::vector<std::string> &variant) {
   std::lock_guard lock(settingsMutex_);
   return {{variant, checkOptions_.keywords}, checkOptions_.defines, checkOptions_.editorOverride};
 }
-void Server::openOrChange(const std::string &uri, int version, std::string text) {
+void Server::openOrChange(const std::string &uri, int version, std::string text, std::shared_ptr<const Analysis> basis) {
   std::vector<std::string> variant;
   {
     std::lock_guard lock(documentsMutex_);
@@ -896,6 +899,18 @@ void Server::openOrChange(const std::string &uri, int version, std::string text)
   options.includers = includerAnalyses(uriToPath(uri));
   std::vector<std::shared_ptr<const Analysis>> includers = options.includers;
   auto analysis = analyze(uriToPath(uri), std::move(text), options);
+  {
+    std::lock_guard lock(documentsMutex_);
+    if (basis) {
+      auto it = documents_.find(uri);
+      if (it == documents_.end() || it->second.analysis != basis)
+        return; // closed, or edited, while this was analyzed
+    }
+    Document &doc = documents_[uri];
+    doc.version = version;
+    doc.analysis = analysis;
+    doc.includers = std::move(includers);
+  }
   index_.documentChanged(analysis);
   // A document from outside the workspace folders brings its Unity project into the index.
   {
@@ -911,13 +926,6 @@ void Server::openOrChange(const std::string &uri, int version, std::string text)
       if (!project->root().empty())
         index_.addRoot(project->root());
     }
-  }
-  {
-    std::lock_guard lock(documentsMutex_);
-    Document &doc = documents_[uri];
-    doc.version = version;
-    doc.analysis = std::move(analysis);
-    doc.includers = std::move(includers);
   }
   publish(uri);
   std::chrono::milliseconds delay;

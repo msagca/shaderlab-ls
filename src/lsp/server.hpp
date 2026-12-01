@@ -46,7 +46,9 @@ private:
   // Asks the client to report changes to shader files, when it can.
   void watchFiles();
   void request(const std::string &method, nlohmann::json params);
-  void openOrChange(const std::string &uri, int version, std::string text);
+  // Analyzes the text and makes it the document's. With `basis`, the analysis the text was taken from, only if the
+  // document still has that analysis by then: an edit that came in meanwhile is newer, and is not to be replaced.
+  void openOrChange(const std::string &uri, int version, std::string text, std::shared_ptr<const Analysis> basis = nullptr);
   // Analyzes an open document again as it is, after its variant or the settings changed.
   void reanalyze(const std::string &uri);
   AnalyzeOptions analyzeOptions(const std::vector<std::string> &variant);
