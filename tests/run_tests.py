@@ -200,6 +200,7 @@ def main():
     edit = fix["edit"]["changes"][uri][0] if fix else {}
     check(fix is not None and fix["kind"] == "quickfix" and '_Missing ("_Missing", Float) = 0' in edit.get("newText", ""),
           "a quick fix declares an undeclared property")
+    check(missing is not None and missing.get("code") == "undeclared-property", "found by the hint's code, not its wording")
     if compiler:
         # Published at once on an edit, before the next compile: the last compile's errors move with the code.
         text = errors.read_text(encoding="utf-8")
@@ -712,6 +713,43 @@ def main():
         check(not [x for x in d if x.get("source") == "shaderlab" and x["severity"] <= 2],
               "does not end the block: " + str([(x["range"]["start"]["line"], x["message"]) for x in d]))
         client.notify("textDocument/didClose", {"textDocument": {"uri": commented_uri}})
+
+    print("pass defines and entry points")
+    with tempfile.TemporaryDirectory() as temp:
+        def compile_file(name, text):
+            path = pathlib.Path(temp) / name
+            path.write_text(text, encoding="utf-8", newline="\n")
+            found = diags(client, open_doc(client, path))
+            client.notify("textDocument/didClose", {"textDocument": {"uri": uri_for(path)}})
+            return found
+
+        def program(tags, pragmas, body):
+            return ('Shader "Tests/Pass" { SubShader { Pass {\n'
+                    f"    Tags {{ {tags} }}\n"
+                    "    HLSLPROGRAM\n"
+                    f"    {pragmas}\n"
+                    f"{body}\n"
+                    "    float4 vert(float4 p : POSITION) : SV_POSITION { return p; }\n"
+                    "    ENDHLSL\n"
+                    "} } }\n")
+
+        if compiler:
+            # The define comes from the LightMode entry's flag, which is the Built-in Render Pipeline's alone.
+            d = compile_file("Meta.shader", program('"LightMode" = "Meta"', "#pragma vertex vert\n    #pragma fragment frag",
+                                                "#ifndef UNITY_PASS_META\n#error no meta define\n#endif\n    float4 frag() : SV_Target { return 1; }"))
+            check(not any("no meta define" in x["message"] for x in d), "a Built-in Render Pipeline pass gets its UNITY_PASS_ define")
+            d = compile_file("Urp.shader", program('"LightMode" = "UniversalForward"', "#pragma vertex vert\n    #pragma fragment frag",
+                                               "#ifdef UNITY_PASS_UNIVERSALFORWARD\n#error a urp define\n#endif\n    float4 frag() : SV_Target { return 1; }"))
+            check(not any("a urp define" in x["message"] for x in d), "and a URP pass gets none")
+        else:
+            skip("pass defines")
+        if has_dxc:
+            # DXC gives this error no code, so it is known by its text: this pins the text.
+            d = compile_file("NoEntry.shader", program('"LightMode" = "Always"', "#pragma vertex vert\n    #pragma fragment frag\n    #pragma use_dxc", ""))
+            check(any(x.get("source") == "dxc" and x["range"]["start"]["line"] == 4 for x in d),
+                  "DXC's missing entry point goes on the #pragma naming it: " + str([(x["range"]["start"]["line"], x["message"]) for x in d]))
+        else:
+            skip("DXC's missing entry point", "no DXC")
 
     print("completion.shader")
     completion = FIXTURES / "completion.shader"

@@ -88,11 +88,12 @@ namespace {
     size_t lineOf(const Token &token) const {
       return lines_.lineOf(token.span.begin);
     }
-    void report(Span span, std::string message, Severity severity = Severity::Error) {
+    void report(Span span, std::string message, Severity severity = Severity::Error, std::string_view code = {}) {
       Diagnostic diagnostic;
       diagnostic.span = span;
       diagnostic.severity = severity;
       diagnostic.message = std::move(message);
+      diagnostic.code = std::string(code);
       out_.diagnostics.push_back(std::move(diagnostic));
     }
     void reportUnexpected(const Token &token, std::string_view context) {
@@ -888,7 +889,8 @@ namespace {
         for (const CommandArg &arg : command.args) {
           if (arg.propertyRef && !out_.findProperty(arg.text)) {
             // A hint only: materials can carry values that aren't declared (HDRP sets several from C#).
-            report(arg.span, "Material property '" + arg.text + "' is not declared in the Properties block.", Severity::Hint);
+            report(arg.span, "Material property '" + arg.text + "' is not declared in the Properties block.", Severity::Hint,
+              kUndeclaredPropertyCode);
           }
         }
       };

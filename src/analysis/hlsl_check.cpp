@@ -276,7 +276,7 @@ namespace {
         if (!iequals(tag.key, "LightMode"))
           continue;
         const ref::Entry *entry = ref::find(ref::tagValues("LightMode"), tag.value);
-        if (!entry || entry->detail.find("Built-in") == std::string_view::npos)
+        if (!entry || !entry->builtInPass)
           return std::nullopt;
         std::string define = "UNITY_PASS_";
         for (char c : entry->name)
