@@ -73,6 +73,9 @@ public:
   void refresh();
   // Waits until everything queued is indexed, at most `timeout`. True once the first crawl is.
   bool waitReady(std::chrono::milliseconds timeout) const;
+  // False while the last crawl stopped at its limit before reaching every file: the files it did not reach are kept
+  // as they were, and files added there are unknown.
+  bool complete() const;
   // Bumped by every change, for caches of what is derived from the index.
   uint64_t generation() const;
   // The workspace's shader files.
@@ -142,6 +145,7 @@ private:
   std::deque<Job> queue_;
   bool crawlPending_ = false;
   bool ready_ = false;
+  bool complete_ = true;
   bool busy_ = false;
   bool stopping_ = false;
   std::chrono::steady_clock::time_point lastCrawl_{};

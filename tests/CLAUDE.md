@@ -24,6 +24,9 @@ Helpers:
 The module-level `compiler` is `"fxc"`, `"dxc"` or `None`, depending on what the server found. Guard compile checks
 with it, and accept both compilers' wording.
 
+`Client(exe, env)` starts a server with extra environment variables. `SHADERLAB_LS_MAX_WALK` lowers how many entries a
+workspace walk reads, so a test reaches the limit with a few files.
+
 Fixtures may be checked out with CRLF. A test that depends on line endings builds its text with LF itself. Editors
 strip trailing spaces from files, so completion positions after a space are added in the test, not in the fixture.
 

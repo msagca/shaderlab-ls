@@ -13,6 +13,9 @@ bool isSkippedFolder(const std::filesystem::path &name);
 // A file's contents, read again only when its modification time changes. The same version of a file is always the
 // same string, so comparing the pointers tells whether a file changed.
 std::shared_ptr<const std::string> readCached(const std::filesystem::path &path);
+// How many directory entries a walk of the workspace reads before it stops: `limit`, or less when the environment
+// variable SHADERLAB_LS_MAX_WALK says so, which the tests use to reach the limit without a huge workspace.
+size_t walkLimit(size_t limit);
 // Whether `path` is in one of `roots`, outside the folders isSkippedFolder() names.
 bool underRoots(const std::filesystem::path &path, const std::vector<std::filesystem::path> &roots);
 } // namespace sls

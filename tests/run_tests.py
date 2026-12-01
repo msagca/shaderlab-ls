@@ -18,8 +18,9 @@ FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
 
 class Client:
-    def __init__(self, exe):
-        self.proc = subprocess.Popen([exe, "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    def __init__(self, exe, env=None):
+        environment = dict(os.environ, **env) if env else None
+        self.proc = subprocess.Popen([exe, "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment)
         self.messages = queue.Queue()
         self.next_id = 1
         threading.Thread(target=self._reader, daemon=True).start()
@@ -1358,6 +1359,44 @@ def main():
     server.notify("exit", None)
     check(server.proc.wait(timeout=10) == 0, "and the server is still running to shut down cleanly")
     unicode_project.cleanup()
+
+    print("a workspace walk that reaches its limit")
+    # SHADERLAB_LS_MAX_WALK lowers the limit, so a few files stand in for a workspace with hundreds of thousands. The
+    # index is complete when saved; the next server's crawl then stops short of most of it.
+    cache_dir = tempfile.TemporaryDirectory()
+    capped_project = tempfile.TemporaryDirectory()
+    capped_root = pathlib.Path(capped_project.name).resolve()
+    (capped_root / "Lib.hlsl").write_text("float Shared(float x) { return x; }\n", encoding="utf-8", newline="\n")
+    for n in range(12):
+        (capped_root / f"Use{n}.hlsl").write_text(f'#include "Lib.hlsl"\nfloat Use{n}() {{ return Shared(1); }}\n', encoding="utf-8", newline="\n")
+    options = {"diagnostics": {"compiler": "none"}, "indexCache": cache_dir.name}
+
+    def capped_session(env=None):
+        server = Client(exe, env)
+        server.request("initialize", {"processId": None, "rootUri": uri_for(capped_root), "capabilities": {}, "initializationOptions": options})
+        server.notify("initialized", {})
+        return server
+
+    first = capped_session()
+    check(len(first.request("workspace/symbol", {"query": "Use"})) == 12, "every file is indexed below the limit")
+    finish(first)
+    second = capped_session({"SHADERLAB_LS_MAX_WALK": "4"})
+    uses = second.request("workspace/symbol", {"query": "Use"})
+    check("are not indexed" in logged(second), "reaching the limit is logged")
+    check(len(uses) == 12, "the files past it are kept, not taken for deleted: " + str(len(uses)))
+    lib_uri = open_doc(second, capped_root / "Lib.hlsl")
+    at_shared = {"textDocument": {"uri": lib_uri}, "position": {"line": 0, "character": 7}}
+    found = second.request("textDocument/references", {**at_shared, "context": {"includeDeclaration": True}})
+    check(len(found) == 13, "references still answer from the index: " + str(len(found)))
+    try:
+        second.request("textDocument/rename", {**at_shared, "newName": "Common"})
+        refusal = ""
+    except AssertionError as error:
+        refusal = str(error)
+    check("could miss some of its uses" in refusal, "a rename that cannot see every file is refused")
+    finish(second)
+    cache_dir.cleanup()
+    capped_project.cleanup()
 
     print("edits")
     client.notify("textDocument/didChange", {

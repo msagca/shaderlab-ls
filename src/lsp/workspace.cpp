@@ -5,9 +5,6 @@
 #include <set>
 namespace fs = std::filesystem;
 namespace sls {
-namespace {
-  constexpr size_t kMaxFiles = 20000;
-} // namespace
 Workspace::Workspace(std::vector<fs::path> roots, std::map<std::string, OpenDocument> open, const Index *index)
   : roots_(std::move(roots)), open_(std::move(open)), index_(index) {}
 bool Workspace::contains(const fs::path &path) const {
@@ -16,7 +13,9 @@ bool Workspace::contains(const fs::path &path) const {
 std::vector<fs::path> Workspace::files() const {
   return filesMentioning({});
 }
-std::vector<fs::path> Workspace::filesMentioning(std::string_view word) const {
+std::vector<fs::path> Workspace::filesMentioning(std::string_view word, bool *complete) const {
+  if (complete)
+    *complete = true;
   std::vector<fs::path> result;
   std::set<std::string> seen;
   // Open documents as they are in the editor, which the index may not have caught up with.
@@ -25,20 +24,26 @@ std::vector<fs::path> Workspace::filesMentioning(std::string_view word) const {
       result.push_back(document.analysis->path);
   }
   if (index_) {
+    if (complete)
+      *complete = index_->complete();
     for (fs::path &path : word.empty() ? index_->workspaceFiles() : index_->filesNaming(word)) {
       if (seen.insert(pathKey(path)).second)
         result.push_back(std::move(path));
     }
     return result;
   }
-  // No index yet: read the folders.
+  // No index yet: read the folders, as far as a request can wait for.
+  const size_t limit = walkLimit(20000);
   size_t visited = 0;
   for (const fs::path &root : roots_) {
     std::error_code ec;
     fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
     for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-      if (++visited > kMaxFiles)
+      if (++visited > limit) {
+        if (complete)
+          *complete = false;
         return result;
+      }
       const fs::directory_entry &entry = *it;
       std::error_code typeError;
       if (entry.is_directory(typeError)) {
