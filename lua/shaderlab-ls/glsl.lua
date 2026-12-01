@@ -17,12 +17,25 @@ local closers = {
   GLSLPROGRAM = 'ENDGLSL', GLSLINCLUDE = 'ENDGLSL',
 }
 
-local function find_word(text, word, from)
+-- A block's closer, as a whole word, outside comments: a `// ENDGLSL` in the code is the code's. The server's lexer
+-- finds it the same way, and the two have to agree on where a block ends.
+local function find_closer(text, word, from)
+  local i = from
   while true do
-    local s, e = text:find(word, from, true)
+    local s = text:find('[%w_/]', i)
     if not s then return nil end
-    if not text:sub(s - 1, s - 1):match '[%w_]' and not text:sub(e + 1, e + 1):match '[%w_]' then return s, e end
-    from = e + 1
+    local two = text:sub(s, s + 1)
+    if two == '//' then
+      i = (text:find('\n', s, true) or #text) + 1
+    elseif two == '/*' then
+      i = (select(2, text:find('*/', s + 2, true)) or #text) + 1
+    elseif text:sub(s, s) == '/' then
+      i = s + 1
+    else
+      local e = select(2, text:find('^[%w_]+', s))
+      if text:sub(s, e) == word then return s, e end
+      i = e + 1
+    end
   end
 end
 
@@ -45,13 +58,26 @@ local function scan(text)
         i = s + 1
       end
     elseif c == '"' then
-      i = (text:find('"', s + 1, true) or #text) + 1
+      -- As the server's lexer reads a string: a backslash escapes the character after it, and a string with no
+      -- closing quote ends at the end of its line.
+      local j = s + 1
+      while j <= #text do
+        local d = text:sub(j, j)
+        if d == '\\' then
+          j = j + 2
+        elseif d == '"' or d == '\n' then
+          break
+        else
+          j = j + 1
+        end
+      end
+      i = j + 1
     else
       local e = select(2, text:find('^[%w_]+', s))
       local word = text:sub(s, e)
       local closer = closers[word]
       if closer then
-        local cs, ce = find_word(text, closer, e + 1)
+        local cs, ce = find_closer(text, closer, e + 1)
         if closer == 'ENDGLSL' then found[#found + 1] = { e + 1, (cs or #text + 1) - 1 } end
         i = (ce or #text) + 1
       else
