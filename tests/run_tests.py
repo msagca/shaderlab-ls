@@ -1314,6 +1314,29 @@ def main():
     cache_dir.cleanup()
     saved_project.cleanup()
 
+    print("names outside the system code page")
+    # On Windows, a path converted to the ANSI code page throws for a character it has no mapping for, which used to
+    # abort the server during the index crawl.
+    unicode_project = tempfile.TemporaryDirectory()
+    unicode_root = pathlib.Path(unicode_project.name).resolve()
+    (unicode_root / "Assets" / "Shaders_🎨").mkdir(parents=True)
+    (unicode_root / "Assets" / "Shaders_🎨" / "パレット🎨.hlsl").write_text("float Palette(float x) { return x; }\n", encoding="utf-8", newline="\n")
+    (unicode_root / "Assets" / "Use.hlsl").write_text('#include "Shaders_🎨/パレット🎨.hlsl"\nfloat Use() { return Pal', encoding="utf-8", newline="\n")
+    server = Client(exe)
+    server.request("initialize", {"processId": None, "rootUri": uri_for(unicode_root), "capabilities": {}, "initializationOptions": {"diagnostics": {"compiler": "none"}, "indexCache": False}})
+    server.notify("initialized", {})
+    symbols = server.request("workspace/symbol", {"query": "Palette"}) or []
+    check([pathlib.Path(path_of(s["location"]["uri"])).name for s in symbols] == ["パレット🎨.hlsl"], "the index finds a file in such a folder")
+    use_uri = open_doc(server, unicode_root / "Assets" / "Use.hlsl")
+    completion = server.request("textDocument/completion", {"textDocument": {"uri": use_uri}, "position": {"line": 1, "character": 24}})
+    check("Palette" in labels(completion), "completion offers what it declares")
+    hover = server.request("textDocument/hover", {"textDocument": {"uri": use_uri}, "position": {"line": 0, "character": 14}})
+    check(hover is not None and "パレット🎨.hlsl" in json.dumps(hover, ensure_ascii=False), "and hover names it")
+    server.request("shutdown", None)
+    server.notify("exit", None)
+    check(server.proc.wait(timeout=10) == 0, "and the server is still running to shut down cleanly")
+    unicode_project.cleanup()
+
     print("edits")
     client.notify("textDocument/didChange", {
         "textDocument": {"uri": valid_uri, "version": 2},

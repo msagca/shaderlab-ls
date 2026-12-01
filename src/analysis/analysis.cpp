@@ -14,7 +14,7 @@
 namespace fs = std::filesystem;
 namespace sls {
 DocumentKind documentKindFor(const fs::path &path) {
-  std::string extension = toLower(path.extension().string());
+  std::string extension = toLower(utf8(path.extension()));
   if (extension == ".shader")
     return DocumentKind::ShaderLab;
   if (extension == ".compute")
@@ -298,7 +298,7 @@ namespace {
         continue; // the variant does not include it at all, and says nothing about its code
       std::vector<Span> regions = inactiveRegions(a.text, a.units[0].range, state);
       common = common ? overlap(*common, regions) : regions;
-      names += (names.empty() ? "" : ", ") + program.path.filename().string();
+      names += (names.empty() ? "" : ", ") + utf8(program.path.filename());
     }
     return common;
   }

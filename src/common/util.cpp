@@ -95,6 +95,13 @@ std::string pathToUri(const std::filesystem::path &path) {
   }
   return uri;
 }
+std::string utf8(const std::filesystem::path &path) {
+  std::u8string text = path.u8string();
+  return std::string(text.begin(), text.end());
+}
+std::filesystem::path pathFromUtf8(std::string_view text) {
+  return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
 std::string displayPath(const std::filesystem::path &path) {
   std::error_code ec;
   std::filesystem::path absolute = std::filesystem::absolute(path, ec);

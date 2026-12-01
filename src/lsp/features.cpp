@@ -272,7 +272,7 @@ namespace {
     for (const auto &file : includedFiles(a, units, context)) {
       for (const HlslDecl &decl : file->scan.decls) {
         if (decl.kind == DeclKind::Function)
-          addDecl(items, decl, file->path.filename().string());
+          addDecl(items, decl, utf8(file->path.filename()));
       }
     }
   }
@@ -797,7 +797,7 @@ namespace {
     for (const ref::Entry &function : hlsl::intrinsics())
       items.add(std::string(function.name), kItemFunction, {}, entryMarkdown(function, "hlsl"));
     for (const auto &file : includedFiles(a, units, context)) {
-      std::string where = file->path.filename().string();
+      std::string where = utf8(file->path.filename());
       for (const HlslDecl &decl : file->scan.decls)
         addDecl(items, decl, where);
     }
@@ -1870,7 +1870,7 @@ json workspaceSymbols(const std::string &query, const Workspace &workspace, cons
   json result = json::array();
   if (const Index *index = workspace.index()) {
     for (const Index::Symbol &symbol : index->symbols(query, context.encoding, kLimit)) {
-      std::string file = symbol.path.filename().string();
+      std::string file = utf8(symbol.path.filename());
       json start{{"line", symbol.line}, {"character", symbol.column}};
       json end{{"line", symbol.line}, {"character", symbol.column + symbol.length}};
       int kind = symbol.kind == Index::kShaderName ? kSymClass : symbolKindFor(static_cast<DeclKind>(symbol.kind));
@@ -1884,7 +1884,7 @@ json workspaceSymbols(const std::string &query, const Workspace &workspace, cons
     if (!a)
       continue;
     std::string uri = workspace.uri(path);
-    std::string file = path.filename().string();
+    std::string file = utf8(path.filename());
     auto add = [&](const std::string &name, int kind, Span span, const std::string &container) {
       if (result.size() >= kLimit || !fuzzyMatch(name, query))
         return;
