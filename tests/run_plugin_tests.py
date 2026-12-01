@@ -13,6 +13,7 @@ checksum and the real tar all run, without the network.
 Usage: python tests/run_plugin_tests.py path/to/shaderlab-ls.exe
 """
 
+import concurrent.futures
 import hashlib
 import io
 import json
@@ -21,6 +22,7 @@ import pathlib
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -213,9 +215,9 @@ def fixture_for(case, server, stale=None, fail=False, newer=(), release=None):
     return fixture
 
 
-def run(case, fixture, on_path=False, timeout=90):
+def run(case, fixture, on_path=False, timeout=90, log_name="log"):
     """Runs one case and returns its log as a list of lines, plus whatever Neovim said on stderr."""
-    log = fixture / "log"
+    log = fixture / log_name
     environment = dict(os.environ, FIXTURE=fixture.as_posix(), CASE=case, LOG=str(log), PYTHON=sys.executable,
                        FAKE_GLSL=str(pathlib.Path(__file__).parent / "fake_glsl_server.py"))
     if (fixture / "releases").exists():
@@ -239,6 +241,14 @@ def run(case, fixture, on_path=False, timeout=90):
         stderr += f"\ncase did not finish within {timeout}s"
     lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     return lines, stderr
+
+
+def run_together(case, fixture, count, timeout=90):
+    """Runs `count` sessions of one case on the same checkout at once, as Neovims started together after an update
+    would. Returns each one's log and stderr."""
+    with concurrent.futures.ThreadPoolExecutor(count) as pool:
+        sessions = [pool.submit(run, case, fixture, timeout=timeout, log_name=f"log{n}") for n in range(count)]
+        return [session.result() for session in sessions]
 
 
 # A headless Neovim writes vim.notify() to stderr, so an empty stderr is not the test: these are what a broken
@@ -418,6 +428,28 @@ def main():
             check(builds(lines) == 1, "and the checkout is built instead")
             check(not (fixture / MARKER).exists(), "no release is recorded")
             check(value(lines, "built") == "true" and len(attaches(lines)) >= 1, "and the built server runs")
+    print("\ntwo Neovims started together on a checkout with nothing to run")
+    fixture = fixture_for("together", server)
+    sessions = run_together("install_with_shader", fixture, 2)
+    for n, (lines, stderr) in enumerate(sessions):
+        ran_cleanly(lines, stderr, f"session {n + 1}")
+    check(builds(sessions[-1][0]) == 1 and builds(sessions[0][0]) == 1, "one of them builds")
+    check(sum(logged(lines, r"^notify .*another Neovim is providing") for lines, _ in sessions) == 1,
+          "the other waits for it")
+    check(all(value(lines, "clients") == "1" for lines, _ in sessions), "and both end up serving the shader")
+    check(not (fixture / "build" / ".lock").exists(), "the lock is gone afterwards")
+
+    print("\na lock left by a Neovim that is gone")
+    fixture = fixture_for("abandoned_lock", server)
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    (fixture / "build").mkdir()
+    (fixture / "build" / ".lock").write_text(f"{gone.pid} {socket.gethostname()}\n", encoding="utf-8")
+    lines, stderr = run("install_with_shader", fixture)
+    ran_cleanly(lines, stderr, "abandoned_lock")
+    check(builds(lines) == 1, "is taken over, and the build runs")
+    check(not logged(lines, r"^notify .*another Neovim is providing"), "without waiting on it")
+    check(not (fixture / "build" / ".lock").exists(), "and the lock is gone afterwards")
 
     print("\nprovisioning without the config being enabled")
     fixture = fixture_for("not_enabled", server)
