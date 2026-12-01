@@ -80,8 +80,15 @@ local function clients()
   return vim.lsp.get_clients {}
 end
 
+-- Whether provisioning takes the executable for current. Not in the standalone case, which has no module.
+local function current()
+  local found, provision = pcall(require, 'shaderlab-ls')
+  return found and provision.status().current
+end
+
 local function finish()
   log('builds ' .. builds())
+  log('current ' .. tostring(current()))
   log('enabled ' .. tostring(vim.lsp.is_enabled 'shaderlab_ls'))
   log('clients ' .. #clients())
   log('built ' .. tostring(built()))
@@ -156,6 +163,32 @@ cases.current = function()
   vim.lsp.enable 'shaderlab_ls'
   open()
   until_(attached)
+end
+
+-- A file under src/ that the build does not read changes nothing: no build, and src/ walked once for the session
+-- however many shaders start a client. Counted by wrapping vim.fs.dir, which is what walks it.
+cases.unused_source = function()
+  local walks = 0
+  local dir = vim.fs.dir
+  vim.fs.dir = function(path, ...)
+    if vim.fs.basename(path) == 'src' then walks = walks + 1 end
+    return dir(path, ...)
+  end
+  vim.lsp.enable 'shaderlab_ls'
+  for _, name in ipairs { 'test.shader', 'kernel.compute', 'unity.hlsl' } do open(name) end
+  until_(function()
+    if #vim.lsp.get_clients() == 0 or #attachments < 3 then return false end
+    vim.fs.dir = dir
+    log('walks ' .. walks)
+    return true
+  end)
+end
+
+-- A file the build does read, newer than the executable, is built for, and the build leaves it current.
+cases.build_input = function()
+  vim.lsp.enable 'shaderlab_ls'
+  open()
+  until_(function() return said 'shaderlab%-ls built' end)
 end
 
 -- A build that fails leaves the stale executable exactly where it was, reports the exit code, and keeps serving.

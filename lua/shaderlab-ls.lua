@@ -29,10 +29,23 @@ end
 -- executable in build/ is older than the sources it was built from and quietly keeps serving the previous version.
 -- Comparing the two mtimes is what a build system does anyway, and it needs no stamp file, no git and no cooperation
 -- from whatever moved the checkout: a plain `git pull` is caught as readily as vim.pack's update.
+-- Only what the build reads counts. A file it ignores, such as a CLAUDE.md under src/, would mark the executable
+-- stale with nothing for the build to relink, and every session would start with a build.
+local function build_input(name)
+  return name == 'CMakeLists.txt' or name:match '%.cmake$' or name:match '%.[ch]pp$' or name:match '%.[hc]$'
+    or name:match '%.inl$' or name:match '%.inc$'
+end
+
 local function newest_source()
-  local newest = mtime(vim.fs.joinpath(root, 'CMakeLists.txt')) or 0
-  for path, kind in vim.fs.dir(sources, { depth = 8 }) do
-    if kind == 'file' then newest = math.max(newest, mtime(vim.fs.joinpath(sources, path)) or 0) end
+  local newest = 0
+  for _, name in ipairs { 'CMakeLists.txt', 'CMakePresets.json' } do
+    newest = math.max(newest, mtime(vim.fs.joinpath(root, name)) or 0)
+  end
+  -- Every level: a depth limit would quietly leave out whatever is nested deeper than it.
+  for path, kind in vim.fs.dir(sources, { depth = math.huge }) do
+    if kind == 'file' and build_input(vim.fs.basename(path)) then
+      newest = math.max(newest, mtime(vim.fs.joinpath(sources, path)) or 0)
+    end
   end
   return newest
 end
@@ -153,9 +166,14 @@ local function build()
   vim.schedule(function()
     move_aside()
     vim.notify('shaderlab-ls: building in ' .. root)
+    local started = os.time()
     vim.system(cmd, { cwd = root, text = true }, function(result)
       vim.schedule(function()
         if result.code == 0 then
+          -- A build with nothing to relink, after a change to a CMake file say, leaves the executable as old as it
+          -- was, and so still stale by the mtimes. It is current for the sources as they stood when the build
+          -- started, so it is dated then.
+          if (mtime(built) or started) < started then pcall(vim.uv.fs_utime, built, started, started) end
           discard_aside()
           pcall(os.remove, marker)  -- what is at `built` is this checkout's now, not a release
         else
@@ -297,7 +315,11 @@ end
 function M.refresh(force)
   if not vim.uv.fs_stat(sources) then return end  -- the config file alone, copied somewhere, not the repository
   if force then state.attempted = nil end
-  if state.running or state.attempted or current() then return end
+  if state.running or state.attempted then return end
+  -- A current executable settles the question for the session as an attempt does. Otherwise every client start,
+  -- one per shader opened, would walk src/ again; an update mid-session asks again with force.
+  state.attempted = true
+  if current() then return end
   provide()
 end
 
