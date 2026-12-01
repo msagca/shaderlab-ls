@@ -200,6 +200,23 @@ def main():
     edit = fix["edit"]["changes"][uri][0] if fix else {}
     check(fix is not None and fix["kind"] == "quickfix" and '_Missing ("_Missing", Float) = 0' in edit.get("newText", ""),
           "a quick fix declares an undeclared property")
+    if compiler:
+        # Published at once on an edit, before the next compile: the last compile's errors move with the code.
+        text = errors.read_text(encoding="utf-8")
+        added = "// three lines, long enough that the old offsets would land lines earlier\n" * 3
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": added + text}]})
+        d = client.diagnostics(uri, 1)
+        moved = [x for x in d if "undefinedThing" in x["message"]]
+        check(has(d, 38, "undeclared identifier 'undefinedThing'", 1, compiler) and moved[0]["range"]["start"]["character"] == 64,
+              "a compile error moves down with the lines added above it")
+        edited = added + text.replace("undefinedThing", "undefinedThing2")
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": edited}]})
+        d = client.diagnostics(uri, 1)
+        check(not any("undefinedThing" in x["message"] for x in d), "and one on code that was edited goes until the next compile")
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 4}, "contentChanges": [{"text": text}]})
+        diags(client, uri)
+    else:
+        skip("compile errors moving with an edit")
 
     print("valid.shader")
     valid_uri = open_doc(client, FIXTURES / "valid.shader")

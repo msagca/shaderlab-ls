@@ -42,6 +42,36 @@ namespace {
     }
     return result;
   }
+  // Moves diagnostics on `before` to where their text is in `after`. The edit is what lies between the two texts'
+  // common start and common end: a diagnostic after it moves by the change in length, and one that touches it is
+  // dropped, its code having changed, until the next compile reports on it again.
+  void followEdit(std::vector<Diagnostic> &diagnostics, std::string_view before, std::string_view after) {
+    if (diagnostics.empty() || before == after)
+      return;
+    size_t prefix = 0;
+    size_t shorter = std::min(before.size(), after.size());
+    while (prefix < shorter && before[prefix] == after[prefix])
+      ++prefix;
+    size_t suffix = 0;
+    while (suffix < shorter - prefix && before[before.size() - 1 - suffix] == after[after.size() - 1 - suffix])
+      ++suffix;
+    size_t editEnd = before.size() - suffix; // in `before`
+    // An edit right beside a span changes what it covers when it continues the span's identifier: `a` becoming `ab`.
+    auto ident = [](std::string_view text, size_t at) { return at < text.size() && isIdentChar(text[at]); };
+    bool joinsBefore = ident(before, prefix) || ident(after, prefix);
+    bool joinsAfter = (editEnd > 0 && ident(before, editEnd - 1)) || (after.size() - suffix > 0 && ident(after, after.size() - suffix - 1));
+    std::erase_if(diagnostics, [&](Diagnostic &diagnostic) {
+      Span &span = diagnostic.span;
+      if (span.end < prefix || (span.end == prefix && !joinsBefore))
+        return false;
+      if (span.begin > editEnd || (span.begin == editEnd && !joinsAfter)) {
+        span.begin = span.begin - before.size() + after.size();
+        span.end = span.end - before.size() + after.size();
+        return false;
+      }
+      return true;
+    });
+  }
   // Which HLSL compilers there are before any project is known. A project's Unity editor may still bring a DXC.
   json compilerLog(const CheckOptions &options) {
     const Fxc &fxc = Fxc::instance();
@@ -907,6 +937,10 @@ void Server::openOrChange(const std::string &uri, int version, std::string text,
         return; // closed, or edited, while this was analyzed
     }
     Document &doc = documents_[uri];
+    // The last compile's diagnostics are published with this text until the next compile replaces them, so they
+    // are moved with the edit rather than left where they were in the old text.
+    if (doc.analysis)
+      followEdit(doc.hlsl, doc.analysis->text, analysis->text);
     doc.version = version;
     doc.analysis = analysis;
     doc.includers = std::move(includers);
