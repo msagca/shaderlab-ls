@@ -129,8 +129,16 @@ end
 local function move_aside()
   if not vim.uv.fs_stat(built) then return end
   local moved = (built:gsub('%.exe$', '')) .. '.old-' .. tostring(vim.uv.hrtime()):sub(-6) .. (windows and '.exe' or '')
-  -- fs_rename reports a failure by returning nil, not by raising, so pcall would take one for success.
-  if vim.uv.fs_rename(built, moved) then state.aside = moved end
+  -- Just after the server starts, Windows can refuse the rename for a moment: something, most likely a virus scanner
+  -- looking at the new process, has the file open without letting it be renamed. So it is tried for up to two
+  -- seconds, which only ever blocks in that case. fs_rename reports a failure by returning nil, not by raising.
+  for _ = 1, 20 do
+    if vim.uv.fs_rename(built, moved) then
+      state.aside = moved
+      return
+    end
+    vim.uv.sleep(100)
+  end
 end
 
 -- A build that fails must leave what was working exactly where it was. Moving the old executable out of the way is
