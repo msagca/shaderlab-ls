@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <common/recent_cache.hpp>
 #include <common/util.hpp>
 #include <index/files.hpp>
 #include <map>
@@ -34,7 +35,9 @@ size_t walkLimit(size_t limit) {
 }
 std::shared_ptr<const std::string> readCached(const fs::path &path) {
   static std::mutex mutex;
-  static std::map<std::string, std::pair<fs::file_time_type, std::shared_ptr<const std::string>>> cache;
+  // The files read last: the index reads every file in the workspace through here, once, and keeping them all
+  // would keep the whole workspace's text for the session.
+  static RecentCache<std::pair<fs::file_time_type, std::shared_ptr<const std::string>>> cache(2048);
   std::error_code ec;
   auto time = fs::last_write_time(path, ec);
   if (ec)
@@ -42,16 +45,15 @@ std::shared_ptr<const std::string> readCached(const fs::path &path) {
   std::string key = pathKey(path);
   {
     std::lock_guard lock(mutex);
-    auto it = cache.find(key);
-    if (it != cache.end() && it->second.first == time)
-      return it->second.second;
+    if (auto *entry = cache.find(key); entry && entry->first == time)
+      return entry->second;
   }
   auto text = readFile(path);
   if (!text)
     return nullptr;
   auto shared = std::make_shared<const std::string>(std::move(*text));
   std::lock_guard lock(mutex);
-  cache[key] = {time, shared};
+  cache.put(key, {time, shared});
   return shared;
 }
 bool underRoots(const fs::path &path, const std::vector<fs::path> &roots) {

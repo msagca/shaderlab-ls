@@ -26,7 +26,7 @@ Never mix them up.
 
 | Folder | Role |
 | --- | --- |
-| `common/` | `Span`, `Diagnostic`, `LineIndex`; string and path helpers (`pathKey` for comparing paths). |
+| `common/` | `Span`, `Diagnostic`, `LineIndex`; string and path helpers (`pathKey` for comparing paths); `RecentCache`, the bounded map for per-file caches. |
 | `shaderlab/` | ShaderLab lexer, parser (syntax and value diagnostics) and `model.hpp` (`ShaderFile`). `reference.cpp` holds the keyword, command and pragma tables from the Unity manual. |
 | `hlsl/` | Error-tolerant HLSL lexer and `scanHlsl` (declarations, pragmas, includes; no preprocessing), `localBindings` for block scopes, and the `builtins.cpp` tables of keywords, types, intrinsics and methods. |
 | `analysis/` | `analyze()`, `#pragma` and entry point checks, include resolution (`includedFiles`), `conditionals` (three-valued `#if` evaluation), `variant` (keyword choice), and `hlsl_check` (compiling with FXC or DXC and mapping messages back). |

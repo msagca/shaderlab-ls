@@ -2,6 +2,7 @@
 #include <analysis/analysis.hpp>
 #include <analysis/conditionals.hpp>
 #include <cctype>
+#include <common/recent_cache.hpp>
 #include <common/util.hpp>
 #include <cstdlib>
 #include <deque>
@@ -515,16 +516,17 @@ std::shared_ptr<const CachedFile> loadCachedFile(const fs::path &path) {
     std::shared_ptr<const CachedFile> file;
   };
   static std::mutex mutex;
-  static std::map<std::string, Entry> cache;
+  // The include files read last: Unity's libraries and the packages' are a few thousand at most, so this keeps them
+  // all, and drops files no one includes any more.
+  static RecentCache<Entry> cache(4096);
   std::string key = pathKey(path);
   auto now = std::chrono::steady_clock::now();
   {
     // A file checked a moment ago is not checked again: one request reads hundreds of include files, and asking the
     // file system about each of them every time costs more than everything else the request does.
     std::lock_guard lock(mutex);
-    auto it = cache.find(key);
-    if (it != cache.end() && now - it->second.checked < kFileRecheck)
-      return it->second.file;
+    if (auto *entry = cache.find(key); entry && now - entry->checked < kFileRecheck)
+      return entry->file;
   }
   std::error_code ec;
   auto time = fs::last_write_time(path, ec);
@@ -532,10 +534,9 @@ std::shared_ptr<const CachedFile> loadCachedFile(const fs::path &path) {
     return nullptr;
   {
     std::lock_guard lock(mutex);
-    auto it = cache.find(key);
-    if (it != cache.end() && it->second.time == time) {
-      it->second.checked = now;
-      return it->second.file;
+    if (auto *entry = cache.find(key); entry && entry->time == time) {
+      entry->checked = now;
+      return entry->file;
     }
   }
   auto text = readFile(path);
@@ -550,7 +551,7 @@ std::shared_ptr<const CachedFile> loadCachedFile(const fs::path &path) {
   rewriteForFxc(file->text, &once);
   file->pragmaOnce = once;
   std::lock_guard lock(mutex);
-  cache[key] = {time, now, file};
+  cache.put(key, {time, now, file});
   return file;
 }
 std::vector<std::shared_ptr<const CachedFile>> includedFiles(const Analysis &a, const std::vector<size_t> &units, const fs::path &editorOverride) {

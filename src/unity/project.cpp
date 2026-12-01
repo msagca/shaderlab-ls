@@ -1,4 +1,5 @@
 #include <cctype>
+#include <chrono>
 #include <common/util.hpp>
 #include <compiler/dxc.hpp>
 #include <cstdlib>
@@ -113,18 +114,50 @@ namespace {
     return isDirectory(path) ? path : fs::path();
   }
 } // namespace
+namespace {
+  // When the files a project is read from were last written: a Unity upgrade rewrites ProjectVersion.txt, and adding
+  // or moving a package rewrites packages-lock.json.
+  using Stamp = std::pair<fs::file_time_type, fs::file_time_type>;
+  Stamp projectStamp(const fs::path &root) {
+    if (root.empty())
+      return {};
+    std::error_code ec;
+    auto version = fs::last_write_time(root / "ProjectSettings" / "ProjectVersion.txt", ec);
+    auto lock = fs::last_write_time(root / "Packages" / "packages-lock.json", ec);
+    return {version, lock};
+  }
+  // How long a project is trusted before its files are looked at again, and, when its editor was not found, how long
+  // before the editors are looked for again, in case one has been installed.
+  constexpr auto kProjectRecheck = std::chrono::seconds(2);
+  constexpr auto kEditorRecheck = std::chrono::seconds(30);
+} // namespace
 std::shared_ptr<const UnityProject> UnityProject::forFile(const fs::path &file, const fs::path &editorOverride) {
+  struct Entry {
+    std::shared_ptr<const UnityProject> project;
+    Stamp stamp;
+    std::chrono::steady_clock::time_point read;
+    std::chrono::steady_clock::time_point checked;
+  };
   static std::mutex mutex;
-  static std::map<std::string, std::shared_ptr<const UnityProject>> cache;
+  static std::map<std::string, Entry> cache;
   fs::path root = findProjectRoot(file);
   std::string key = pathKey(root) + "|" + pathKey(editorOverride);
+  auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(mutex);
   auto it = cache.find(key);
-  if (it != cache.end())
-    return it->second;
-  auto project = std::shared_ptr<const UnityProject>(new UnityProject(root, editorOverride));
-  cache.emplace(key, project);
-  return project;
+  if (it != cache.end()) {
+    Entry &entry = it->second;
+    if (now - entry.checked < kProjectRecheck)
+      return entry.project;
+    entry.checked = now;
+    bool editorMissing = entry.project->editorData().empty() && now - entry.read >= kEditorRecheck;
+    if (projectStamp(root) == entry.stamp && !editorMissing)
+      return entry.project;
+  }
+  // Those holding the project read before keep it; whoever asks from now on gets this one.
+  Entry entry{std::shared_ptr<const UnityProject>(new UnityProject(root, editorOverride)), projectStamp(root), now, now};
+  cache[key] = entry;
+  return entry.project;
 }
 UnityProject::UnityProject(fs::path root, const fs::path &editorOverride)
   : root_(std::move(root)) {

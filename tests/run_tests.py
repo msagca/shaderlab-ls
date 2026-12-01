@@ -1512,6 +1512,33 @@ def main():
     check(server.proc.wait(timeout=10) == 0, "and the server shuts down cleanly")
     slow_dir.cleanup()
 
+    print("a Unity upgrade mid-session")
+    upgrade_dir = tempfile.TemporaryDirectory()
+    upgrade_root = pathlib.Path(upgrade_dir.name).resolve()
+    (upgrade_root / "Assets").mkdir()
+    (upgrade_root / "ProjectSettings").mkdir()
+    version_file = upgrade_root / "ProjectSettings" / "ProjectVersion.txt"
+    version_file.write_text("m_EditorVersion: 2022.3.0f1\n", encoding="utf-8")
+    shader_text = ('Shader "V" { SubShader { Pass { HLSLPROGRAM\n#if UNITY_VERSION >= 600000\nfloat newUnity;\n#else\n'
+                   'float oldUnity;\n#endif\nENDHLSL } } }\n')
+    (upgrade_root / "Assets" / "V.shader").write_text(shader_text, encoding="utf-8", newline="\n")
+    server = Client(exe)
+    server.request("initialize", {"processId": None, "rootUri": uri_for(upgrade_root), "capabilities": {},
+                                  "initializationOptions": {"diagnostics": {"compiler": "none"}, "indexCache": False}})
+    server.notify("initialized", {})
+    version_uri = open_doc(server, upgrade_root / "Assets" / "V.shader")
+    faded = [x["range"]["start"]["line"] for x in server.diagnostics(version_uri, 1) if x.get("tags") == [1]]
+    check(faded == [2], "UNITY_VERSION comes from ProjectVersion.txt: " + str(faded))
+    version_file.write_text("m_EditorVersion: 6000.0.1f1\n", encoding="utf-8")
+    time.sleep(2.5)  # past the time a project is trusted without looking at its files
+    server.notify("textDocument/didChange", {"textDocument": {"uri": version_uri, "version": 2}, "contentChanges": [{"text": shader_text}]})
+    faded = [x["range"]["start"]["line"] for x in server.diagnostics(version_uri, 1) if x.get("tags") == [1]]
+    check(faded == [4], "and follows an upgrade without a restart: " + str(faded))
+    server.request("shutdown", None)
+    server.notify("exit", None)
+    server.proc.wait(timeout=10)
+    upgrade_dir.cleanup()
+
     print("edits")
     client.notify("textDocument/didChange", {
         "textDocument": {"uri": valid_uri, "version": 2},
