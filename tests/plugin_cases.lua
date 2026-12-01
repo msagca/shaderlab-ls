@@ -21,10 +21,13 @@ end
 vim.opt.runtimepath:prepend(case == 'standalone' and vim.fs.joinpath(fixture, 'standalone') or fixture)
 vim.opt.swapfile = false
 
--- Downloading is the one path these tests leave alone: it wants the network and a published release, neither of
--- which belongs in a test run. Everything here is therefore the build path, which the fixture's own build script
--- stands in for.
-vim.g.shaderlab_ls_download = false
+-- Downloading is off but in the download cases, which have a release published in the fixture: neither the network
+-- nor a real release belongs in a test run. Set here, before the eager pass in plugin/shaderlab-ls.lua runs.
+if vim.env.RELEASES then
+  require('shaderlab-ls').releases = vim.env.RELEASES
+else
+  vim.g.shaderlab_ls_download = false
+end
 -- Nor do the throwaway projects belong in the user's cache folder.
 vim.lsp.config('shaderlab_ls', { init_options = { indexCache = false } })
 
@@ -207,6 +210,14 @@ cases.no_provider = function()
   vim.lsp.enable 'shaderlab_ls'
   open()
   until_(function() return said 'neither downloading nor building' and attached() end)
+end
+
+-- A release downloaded from the fixture's releases/ folder, or, when it is unfit, the checkout built instead.
+-- Either way the case ends with a server attached to the open shader.
+cases.download = function()
+  vim.lsp.enable 'shaderlab_ls'
+  open()
+  until_(function() return (said 'installed v' or said 'shaderlab%-ls built') and attached() end)
 end
 
 -- Provisioning must not enable a config nobody asked for: the build runs, and no server attaches to anything.

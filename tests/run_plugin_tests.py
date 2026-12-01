@@ -6,21 +6,27 @@ runner asserts on. The fake build stands in for cmake: it records that it ran, w
 and copies the server given on the command line into build/. So these tests exercise when a build is started, what
 happens to a client while it runs and what happens to the buffer when it lands, without compiling anything.
 
-Downloading a release is the one path left out: it wants the network and a published release. vim.g
-shaderlab_ls_download is off in every case, which is also the switch a developer sets.
+Downloading is off in every case but the download ones, as vim.g.shaderlab_ls_download is for a developer. Those
+publish a release to a folder in the fixture and point the plugin at it with a file:// URL, so the real curl, the
+checksum and the real tar all run, without the network.
 
 Usage: python tests/run_plugin_tests.py path/to/shaderlab-ls.exe
 """
 
+import hashlib
+import io
 import json
 import os
 import pathlib
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CASES = pathlib.Path(__file__).parent / "plugin_cases.lua"
@@ -77,6 +83,8 @@ CMAKELISTS = """cmake_minimum_required(VERSION 3.25)
 project(shaderlab_ls VERSION 9.9.9 LANGUAGES CXX)
 """
 
+MARKER = "build/.release"
+
 SHADERS = {
     "test.shader": 'Shader "Tests/Plugin" {\n  SubShader { Pass { } }\n}\n',
     "godot.shader": "shader_type canvas_item;\nvoid fragment() { }\n",
@@ -98,10 +106,50 @@ SHADERS = {
 }
 
 
-def fixture_for(case, server, stale=None, fail=False, newer=()):
+VERSION = "9.9.9"
+
+
+def release_asset():
+    """The name of the asset the plugin downloads on this machine, or None where it would build instead."""
+    if platform.machine() not in ("x86_64", "AMD64"):
+        return None
+    if sys.platform == "win32":
+        return f"shaderlab-ls-v{VERSION}-windows-x64.zip"
+    if sys.platform.startswith("linux"):
+        return f"shaderlab-ls-v{VERSION}-linux-x64.tar.gz"
+    return None
+
+
+def publish(fixture, server, kind):
+    """A release of VERSION in the fixture's releases/ folder, as GitHub serves one: the asset and a SHA256SUMS.
+    `kind` is "good", "mismatch" (the sums name another archive), "corrupt" (an archive tar cannot read, though the
+    sums match it) or "cannot_run" (an archive whose executable is not a program)."""
+    asset = release_asset()
+    assert asset is not None
+    folder = fixture / "releases" / f"v{VERSION}"
+    folder.mkdir(parents=True)
+    archive = folder / asset
+    exe_name = "shaderlab-ls.exe" if sys.platform == "win32" else "shaderlab-ls"
+    program = server.read_bytes() if kind != "cannot_run" else b"not a program\n"
+    if kind == "corrupt":
+        archive.write_bytes(b"not an archive\n")
+    elif asset.endswith(".zip"):
+        with zipfile.ZipFile(archive, "w") as packed:
+            packed.writestr(exe_name, program)
+    else:
+        with tarfile.open(archive, "w:gz") as packed:
+            entry = tarfile.TarInfo(exe_name)
+            entry.size, entry.mode = len(program), 0o755
+            packed.addfile(entry, io.BytesIO(program))
+    digest = hashlib.sha256(archive.read_bytes() + (b"x" if kind == "mismatch" else b"")).hexdigest()
+    (folder / "SHA256SUMS").write_text(f"{digest}  {asset}\n", encoding="utf-8")
+
+
+def fixture_for(case, server, stale=None, fail=False, newer=(), release=None):
     """A checkout to run `case` against: the real plugin files, a fake build, and optionally an executable in
     build/ already. `stale` says whether that executable is older than the sources or newer than them. `newer` names
-    files, relative to the checkout, written after the executable was."""
+    files, relative to the checkout, written after the executable was. `release` is the kind of release to publish
+    for the plugin to download, as publish() takes it."""
     fixture = pathlib.Path(tempfile.mkdtemp(prefix=f"shaderlab-plugin-{case}-"))
     fixtures.append(fixture)
     windows = sys.platform == "win32"
@@ -139,6 +187,12 @@ def fixture_for(case, server, stale=None, fail=False, newer=()):
     if fail:
         (fixture / "fail-build").write_text("", encoding="utf-8")
 
+    if release is not None:
+        publish(fixture, server, release)
+        # The version spread over lines, as a formatter may leave project(): the download depends on reading it.
+        (fixture / "CMakeLists.txt").write_text(CMAKELISTS.replace(
+            "project(shaderlab_ls VERSION", "project(\n  shaderlab_ls\n  VERSION"), encoding="utf-8")
+
     if stale is not None:
         (fixture / "build").mkdir(exist_ok=True)
         shutil.copy(server, fixture / "build" / exe_name)
@@ -164,6 +218,8 @@ def run(case, fixture, on_path=False, timeout=90):
     log = fixture / "log"
     environment = dict(os.environ, FIXTURE=fixture.as_posix(), CASE=case, LOG=str(log), PYTHON=sys.executable,
                        FAKE_GLSL=str(pathlib.Path(__file__).parent / "fake_glsl_server.py"))
+    if (fixture / "releases").exists():
+        environment["RELEASES"] = (fixture / "releases").as_uri()
     if on_path:
         environment["PATH"] = str(fixture / "onpath") + os.pathsep + environment.get("PATH", "")
     else:
@@ -334,6 +390,33 @@ def main():
     check(builds(lines) == 0, "no build is attempted")
     check(logged(lines, r"notify level=3 .*neither downloading nor building is enabled"), "the staleness is reported instead")
     check(value(lines, "clients") == "1", "the stale server goes on serving")
+
+    if release_asset() is None:
+        print("\ndownloading: skipped, no release asset covers this machine")
+    else:
+        print("\na release downloaded")
+        fixture = fixture_for("download", server, release="good")
+        lines, stderr = run("download", fixture)
+        ran_cleanly(lines, stderr, "download")
+        check(logged(lines, rf"^notify .*installed v{VERSION}"), "the release is installed, its version read from a project() over several lines")
+        check(builds(lines) == 0, "nothing is built")
+        marker = fixture / MARKER
+        check(marker.exists() and marker.read_text(encoding="utf-8").strip() == VERSION, "the release is recorded")
+        check(len(attaches(lines)) == 1, "and the downloaded server is what runs")
+
+        for kind, stale, said, description in (
+            ("mismatch", None, r"checksum mismatch", "an archive that does not match its checksum"),
+            ("corrupt", None, r"could not unpack", "an archive that cannot be unpacked"),
+            ("cannot_run", True, r"does not run here", "an executable that cannot run here"),
+        ):
+            print(f"\n{description}")
+            fixture = fixture_for("download", server, stale=stale, release=kind)
+            lines, stderr = run("download", fixture)
+            ran_cleanly(lines, stderr, "download")
+            check(logged(lines, rf"^notify level=3 .*{said}.*building from the checkout instead"), "is reported")
+            check(builds(lines) == 1, "and the checkout is built instead")
+            check(not (fixture / MARKER).exists(), "no release is recorded")
+            check(value(lines, "built") == "true" and len(attaches(lines)) >= 1, "and the built server runs")
 
     print("\nprovisioning without the config being enabled")
     fixture = fixture_for("not_enabled", server)

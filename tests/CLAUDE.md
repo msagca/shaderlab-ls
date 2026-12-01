@@ -31,4 +31,5 @@ strip trailing spaces from files, so completion positions after a space are adde
 
 Each case in `plugin_cases.lua` is a function named by `$CASE`. It logs events to `$LOG`, one per line, and
 `run_plugin_tests.py` asserts on them. The fake build script in the fixture stands in for CMake and never compiles
-anything. Downloading releases is always off.
+anything. Downloading releases is off except in the `download` cases, which publish a fake release to `releases/` in
+the fixture (`publish()`) and point the plugin at it with a `file://` URL through `$RELEASES`.
