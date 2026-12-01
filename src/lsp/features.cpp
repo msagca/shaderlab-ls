@@ -1591,9 +1591,10 @@ namespace {
   };
   // The declaring file and every file in the workspace that includes it and names the symbol: in code that sees
   // the include, and as the material property of a shader whose variable it is.
-  std::vector<FileUses> crossFileUses(const fs::path &declFile, const std::string &name, const Workspace &workspace, const FeatureContext &context) {
+  // `complete`, when given, is set to whether every workspace file was looked at.
+  std::vector<FileUses> crossFileUses(const fs::path &declFile, const std::string &name, const Workspace &workspace, const FeatureContext &context, bool *complete = nullptr) {
     std::string declKey = pathKey(declFile);
-    std::vector<fs::path> files = workspace.filesMentioning(name);
+    std::vector<fs::path> files = workspace.filesMentioning(name, complete);
     // With an index, only the files that can see the declaration are looked into: the ones that include the
     // declaring file, and the ones those include besides it, which are compiled after it - its siblings.
     std::set<std::string> siblings;
@@ -2052,7 +2053,12 @@ json rename(const Analysis &a, const std::string &uri, size_t offset, const std:
   if (newName == uses.name)
     return {{"changes", changes}};
   if (reachesWorkspace(uses, workspace)) {
-    std::vector<FileUses> files = crossFileUses(*uses.declFile, uses.name, workspace, context);
+    bool complete = true;
+    std::vector<FileUses> files = crossFileUses(*uses.declFile, uses.name, workspace, context, &complete);
+    // References can show what was found; a rename that edits only some of the uses breaks the rest.
+    if (!complete)
+      throw RequestRefused("The workspace has more files than shaderlab-ls looks through, so renaming " + uses.name +
+                           " could miss some of its uses.");
     bool texture = false;
     for (const FileUses &file : files) {
       if (nameInUse(*file.analysis, file.units, std::nullopt, file.property != nullptr, newName))

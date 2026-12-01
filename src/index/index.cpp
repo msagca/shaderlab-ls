@@ -176,6 +176,10 @@ void Index::refresh() {
   }
   wake_.notify_all();
 }
+bool Index::complete() const {
+  std::lock_guard lock(queueMutex_);
+  return complete_;
+}
 bool Index::waitReady(std::chrono::milliseconds timeout) const {
   std::unique_lock lock(queueMutex_);
   // Until what is queued is in, so that a change just reported is part of the answer; past the timeout, the answer
@@ -277,12 +281,17 @@ void Index::crawl() {
     lastCrawl_ = std::chrono::steady_clock::now();
   }
   std::unordered_set<std::string> seen;
-  constexpr size_t kMaxEntries = 200000;
+  const size_t limit = walkLimit(200000);
   size_t visited = 0;
+  bool capped = false;
   for (const fs::path &root : roots) {
     std::error_code ec;
     fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
-    for (; !ec && it != fs::recursive_directory_iterator() && ++visited < kMaxEntries; it.increment(ec)) {
+    for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+      if (++visited > limit) {
+        capped = true;
+        break;
+      }
       {
         std::lock_guard lock(queueMutex_);
         if (stopping_)
@@ -310,10 +319,24 @@ void Index::crawl() {
       if (!current)
         enqueue({it->path(), nullptr, false});
     }
+    if (capped)
+      break;
   }
-  // Workspace files the crawl no longer finds were deleted, or are no longer in a workspace folder.
-  std::vector<fs::path> gone;
+  // Said once, when the crawl first stops short, rather than at every crawl after it.
+  std::function<void(const std::string &)> log;
   {
+    std::lock_guard lock(queueMutex_);
+    if (capped && complete_)
+      log = log_;
+    complete_ = !capped;
+  }
+  if (log)
+    log("Index: the workspace folders have more than " + std::to_string(limit) +
+        " entries, and the files past them are not indexed. References may miss some, and renames are refused.");
+  // Workspace files the crawl no longer finds were deleted, or are no longer in a workspace folder. A crawl that
+  // stopped short did not look for most of them, so it takes none for gone.
+  std::vector<fs::path> gone;
+  if (!capped) {
     std::shared_lock lock(tables_);
     for (const auto &[key, id] : fileIds_) {
       uint8_t flags = fileFlags_[id];

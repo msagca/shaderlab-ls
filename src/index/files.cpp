@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <common/util.hpp>
 #include <index/files.hpp>
 #include <map>
@@ -19,6 +20,17 @@ bool isSkippedFolder(const fs::path &name) {
       return true;
   }
   return false;
+}
+size_t walkLimit(size_t limit) {
+  static const size_t override = [] {
+    std::string text = environmentVariable("SHADERLAB_LS_MAX_WALK");
+    try {
+      return text.empty() ? size_t(0) : static_cast<size_t>(std::stoull(text));
+    } catch (...) {
+      return size_t(0);
+    }
+  }();
+  return override ? std::min(limit, override) : limit;
 }
 std::shared_ptr<const std::string> readCached(const fs::path &path) {
   static std::mutex mutex;

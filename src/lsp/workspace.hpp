@@ -25,8 +25,9 @@ public:
   bool contains(const std::filesystem::path &path) const;
   // The shader files of the workspace, open documents included.
   std::vector<std::filesystem::path> files() const;
-  // The shader files of the workspace whose text has `word` in it, open documents included.
-  std::vector<std::filesystem::path> filesMentioning(std::string_view word) const;
+  // The shader files of the workspace whose text has `word` in it, open documents included. `complete`, when given,
+  // is set to whether every file was looked at: false when the walk, or the index's crawl, stopped at its limit.
+  std::vector<std::filesystem::path> filesMentioning(std::string_view word, bool *complete = nullptr) const;
   // The files that include `path`, directly or not, nearest first; nothing without an index to say.
   std::optional<std::vector<std::filesystem::path>> includers(const std::filesystem::path &path) const;
   // The files `from` include, directly or not; nothing without an index to say.
