@@ -673,6 +673,28 @@ def main():
     else:
         skip("#pragma use_dxc compiles with DXC", "no DXC")
 
+    print("a closer in a comment")
+    with tempfile.TemporaryDirectory() as temp:
+        commented = pathlib.Path(temp) / "Commented.shader"
+        commented.write_text("\n".join([
+            'Shader "Tests/Commented" { SubShader { Pass {',
+            "    CGPROGRAM",
+            "    #pragma vertex vert",
+            "    #pragma fragment frag",
+            "    // ENDCG here is the code's, not the block's end",
+            "    /* nor ENDCG here */",
+            "    float4 vert(float4 p : POSITION) : SV_POSITION { return p; }",
+            "    float4 frag() : SV_Target { return 1; }",
+            "    ENDCG",
+            "} } }",
+            "",
+        ]), encoding="utf-8", newline="\n")
+        commented_uri = open_doc(client, commented)
+        d = client.diagnostics(commented_uri, 1)
+        check(not [x for x in d if x.get("source") == "shaderlab" and x["severity"] <= 2],
+              "does not end the block: " + str([(x["range"]["start"]["line"], x["message"]) for x in d]))
+        client.notify("textDocument/didClose", {"textDocument": {"uri": commented_uri}})
+
     print("completion.shader")
     completion = FIXTURES / "completion.shader"
     comp_uri = uri_for(completion)

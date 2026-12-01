@@ -311,6 +311,9 @@ cases.glsl_mask = function()
   log('escaped ' .. vim.json.encode(escaped))
   local _, unterminated = glsl._mask('Pass { Name "a\n GLSLPROGRAM b ENDGLSL "c" }\n', 'utf-16')
   log('unterminated ' .. vim.json.encode(unterminated))
+  -- A closer in a comment inside the block is the code's, and the block goes on past it.
+  local _, commented = glsl._mask('GLSLPROGRAM\n// ENDGLSL\n/* ENDGLSL */ void main() { }\nENDGLSL\n', 'utf-16')
+  log('commented ' .. vim.json.encode(commented))
   finish()
 end
 

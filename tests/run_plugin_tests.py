@@ -380,6 +380,7 @@ def main():
           "and a GLSLPROGRAM in a comment or in HLSL opens none")
     check(value(lines, "escaped") == "[]", "nor does one in a string with an escaped quote before it")
     check(value(lines, "unterminated") == "[[[1,12],[1,15]]]", "and a string with no closing quote ends at its line")
+    check(value(lines, "commented") == "[[[0,11],[3,0]]]", "a closer in a comment does not end a block")
 
     print("\n:checkhealth shaderlab-ls")
     fixture = fixture_for("health", server, stale=False)

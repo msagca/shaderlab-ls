@@ -30,19 +30,29 @@ namespace {
     {"CGINCLUDE", "ENDCG", BlockKind::CgInclude},
     {"GLSLPROGRAM", "ENDGLSL", BlockKind::GlslProgram},
   };
-  // Finds `word` as a whole identifier at or after `from`.
-  size_t findWord(std::string_view source, std::string_view word, size_t from) {
-    while (true) {
-      size_t at = source.find(word, from);
-      if (at == std::string_view::npos)
-        return at;
-      bool startOk = at == 0 || !isIdentChar(source[at - 1]);
-      size_t after = at + word.size();
-      bool endOk = after >= source.size() || !isIdentChar(source[after]);
-      if (startOk && endOk)
-        return at;
-      from = at + 1;
+  // Finds a block's closer, `word` as a whole identifier, at or after `from`. Not in a comment: a `// ENDCG` in the
+  // code is the code's, and ending the block there would turn the rest of it into ShaderLab.
+  size_t findCloser(std::string_view source, std::string_view word, size_t from) {
+    size_t i = from;
+    while (i < source.size()) {
+      char c = source[i];
+      if (c == '/' && i + 1 < source.size() && source[i + 1] == '/') {
+        size_t end = source.find('\n', i);
+        i = end == std::string_view::npos ? source.size() : end + 1;
+      } else if (c == '/' && i + 1 < source.size() && source[i + 1] == '*') {
+        size_t end = source.find("*/", i + 2);
+        i = end == std::string_view::npos ? source.size() : end + 2;
+      } else if (isIdentChar(c)) {
+        size_t begin = i;
+        while (i < source.size() && isIdentChar(source[i]))
+          ++i;
+        if (source.substr(begin, i - begin) == word)
+          return begin;
+      } else {
+        ++i;
+      }
     }
+    return std::string_view::npos;
   }
 } // namespace
 std::vector<Token> lexShaderLab(std::string_view src, bool keepComments) {
@@ -137,7 +147,7 @@ std::vector<Token> lexShaderLab(std::string_view src, bool keepComments) {
         push(Tok::Ident, begin, i);
         continue;
       }
-      size_t endAt = findWord(src, spec->end, i);
+      size_t endAt = findCloser(src, spec->end, i);
       Token *token = push(Tok::CodeBlock, begin, endAt == std::string_view::npos ? src.size() : endAt + spec->end.size());
       token->block = spec->kind;
       if (endAt == std::string_view::npos) {
