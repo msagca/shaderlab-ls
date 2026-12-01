@@ -39,7 +39,7 @@ key):
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `clangFormatPath` | auto | The clang-format to format with. |
+| `clangFormatPath` | auto | The clang-format to format with. A run that takes over 10 seconds is stopped. |
 | `dxcPath` | auto | The DXC library (`dxcompiler.dll`, `libdxcompiler.so`) to try first. |
 | `unityEditorPath` | auto | Unity install to take built-in includes and packages from. |
 | `keywords` | `[]` | Shader keywords to treat as enabled when compiling. |

@@ -3,7 +3,10 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#include <condition_variable>
+#include <csignal>
 #include <fcntl.h>
+#include <mutex>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -11,6 +14,7 @@ extern char **environ;
 #endif
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <common/util.hpp>
 #include <map>
 #include <thread>
@@ -26,9 +30,11 @@ namespace {
   constexpr std::string_view kFileStyle = "{BasedOnStyle: InheritParentConfig, SortIncludes: Never}";
   // Hides a line from clang-format; the number is an index into the lines taken out.
   constexpr std::string_view kMarker = "<<shaderlab-ls:";
-// Runs `argv` with `input` on its standard input and collects its standard output. Its standard error goes nowhere:
-// the only thing the caller can do with a failure is leave the code alone. False if the process cannot be started or
-// exits with a failure.
+  // Runs `argv` with `input` on its standard input and collects its standard output. Its standard error goes nowhere:
+  // the only thing the caller can do with a failure is leave the code alone. False if the process cannot be started,
+  // exits with a failure, or is still running after kTimeout, when it is killed: a clang-format that hangs would
+  // otherwise hold the request that started it for good.
+  constexpr std::chrono::seconds kTimeout{10};
 #ifdef _WIN32
   std::wstring wide(std::string_view text) {
     if (text.empty())
@@ -65,7 +71,15 @@ namespace {
     startup.hStdError = nul == INVALID_HANDLE_VALUE ? nullptr : nul;
     PROCESS_INFORMATION process{};
     std::wstring line = wide(commandLine);
-    BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
+    // In a job of its own, so that a timeout ends whatever it started too: a process it left running would hold the
+    // output pipe open, and the reading below would wait on it.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+      JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+      limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    }
+    BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &startup, &process);
     CloseHandle(inRead);
     CloseHandle(outWrite);
     if (nul != INVALID_HANDLE_VALUE)
@@ -73,8 +87,15 @@ namespace {
     if (!started) {
       CloseHandle(inWrite);
       CloseHandle(outRead);
+      if (job)
+        CloseHandle(job);
       return false;
     }
+    if (job && !AssignProcessToJobObject(job, process.hProcess)) {
+      CloseHandle(job);
+      job = nullptr;
+    }
+    ResumeThread(process.hThread);
     // The child can fill the output pipe before it has read all of its input, so write from another thread.
     std::thread writer([inWrite, input] {
       for (size_t at = 0; at < input.size();) {
@@ -86,13 +107,30 @@ namespace {
       }
       CloseHandle(inWrite);
     });
+    // Ends the process, and what it started, once it is past its time, which closes the pipes and so ends the
+    // reading and the writing.
+    bool timedOut = false;
+    std::thread watchdog([&timedOut, job, handle = process.hProcess] {
+      if (WaitForSingleObject(handle, static_cast<DWORD>(std::chrono::milliseconds(kTimeout).count())) == WAIT_TIMEOUT) {
+        timedOut = true;
+        if (!job || !TerminateJobObject(job, 1))
+          TerminateProcess(handle, 1);
+      }
+    });
     std::vector<char> buffer(1u << 16);
     for (DWORD read = 0; ReadFile(outRead, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr) && read > 0;) {
       output.append(buffer.data(), read);
     }
     writer.join();
     CloseHandle(outRead);
-    WaitForSingleObject(process.hProcess, INFINITE);
+    watchdog.join(); // returns once the process has exited, one way or the other
+    if (job)
+      CloseHandle(job);
+    if (timedOut) {
+      CloseHandle(process.hProcess);
+      CloseHandle(process.hThread);
+      return false;
+    }
     DWORD exitCode = 1;
     GetExitCodeProcess(process.hProcess, &exitCode);
     CloseHandle(process.hProcess);
@@ -121,8 +159,15 @@ namespace {
     for (const std::string &argument : argv)
       arguments.push_back(const_cast<char *>(argument.c_str()));
     arguments.push_back(nullptr);
+    // In a process group of its own, so that a timeout ends whatever it started too: a process it left running would
+    // hold the output pipe open, and the reading below would wait on it.
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attributes, 0);
     pid_t child = 0;
-    int failure = posix_spawnp(&child, argv[0].c_str(), &actions, nullptr, arguments.data(), environ);
+    int failure = posix_spawnp(&child, argv[0].c_str(), &actions, &attributes, arguments.data(), environ);
+    posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
     close(in[0]);
     close(out[1]);
@@ -143,6 +188,18 @@ namespace {
       }
       close(descriptor);
     });
+    // Kills the process once it is past its time, which closes the pipes and so ends the reading and the writing.
+    // The process is reaped only after `exited` is set, so its group can't have been reused by the time it is killed.
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool exited = false, timedOut = false;
+    std::thread watchdog([&] {
+      std::unique_lock lock(mutex);
+      if (!wake.wait_for(lock, kTimeout, [&] { return exited; })) {
+        timedOut = true;
+        kill(-child, SIGKILL);
+      }
+    });
     std::vector<char> buffer(1u << 16);
     for (;;) {
       ssize_t got = read(out[0], buffer.data(), buffer.size());
@@ -154,12 +211,21 @@ namespace {
     }
     writer.join();
     close(out[0]);
+    siginfo_t info{};
+    while (waitid(P_PID, static_cast<id_t>(child), &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {
+    }
+    {
+      std::lock_guard lock(mutex);
+      exited = true;
+    }
+    wake.notify_all();
+    watchdog.join();
     int status = 0;
     while (waitpid(child, &status, 0) < 0) {
       if (errno != EINTR)
         return false;
     }
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    return !timedOut && WIFEXITED(status) && WEXITSTATUS(status) == 0;
   }
 #endif
   std::vector<std::string_view> splitLines(std::string_view text) {

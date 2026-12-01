@@ -4,6 +4,9 @@
 
 - `Server::dispatch` is one chain of `if (method == ...)`. Document requests share one branch that takes a
   `snapshot()` of the document and calls into `features.hpp`.
+- A request that can be slow, because it waits on the index or runs clang-format, goes through `Server::defer`, which
+  answers it on the request thread so edits keep flowing. `$/cancelRequest` drops one still queued there, and one
+  whose document changed meanwhile gets ContentModified.
 - `Server::initialize` negotiates the position encoding and snippet support, reads `initializationOptions`, and
   returns the capabilities. A new request needs its capability there.
 - `Server::applySettings` reads every setting, from `initializationOptions` and `didChangeConfiguration`.

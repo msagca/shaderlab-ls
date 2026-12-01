@@ -16,6 +16,8 @@ namespace {
   constexpr int kMethodNotFound = -32601;
   constexpr int kServerNotInitialized = -32002;
   constexpr int kRequestFailed = -32803;
+  constexpr int kContentModified = -32801;
+  constexpr int kRequestCancelled = -32800;
   // Arguments: the document's URI, then a keyword set and the keyword of it to enable ("_" for none); the URI alone
   // goes back to the default variant.
   constexpr const char *kCheckVariant = "shaderlab-ls.checkVariant";
@@ -64,6 +66,7 @@ namespace {
 Server::Server(Transport &transport)
   : transport_(transport) {
   worker_ = std::thread([this] { workerLoop(); });
+  requestThread_ = std::thread([this] { requestLoop(); });
   index_.onLog([this](const std::string &message) { notify("window/logMessage", {{"type", 4}, {"message", message}}); });
   index_.onIdle([this] { includersChanged(); });
 }
@@ -75,6 +78,67 @@ Server::~Server() {
   workerWake_.notify_all();
   if (worker_.joinable())
     worker_.join();
+  {
+    std::lock_guard lock(requestsMutex_);
+    requestsStopping_ = true;
+  }
+  requestsWake_.notify_all();
+  if (requestThread_.joinable())
+    requestThread_.join();
+}
+void Server::defer(const json &id, std::function<json()> work, std::string uri, int version) {
+  std::string key = id.dump();
+  auto job = [this, id, key, work = std::move(work), uri = std::move(uri), version] {
+    bool cancelled;
+    {
+      std::lock_guard lock(requestsMutex_);
+      cancelled = cancelled_.erase(key) > 0;
+      queued_.erase(key);
+    }
+    if (cancelled) {
+      respondError(id, kRequestCancelled, "The request was cancelled.");
+      return;
+    }
+    if (!uri.empty() && documentVersion(uri) != version) {
+      respondError(id, kContentModified, "The document changed before the request could be answered.");
+      return;
+    }
+    try {
+      respond(id, work());
+    } catch (const RequestRefused &e) {
+      respondError(id, kRequestFailed, e.what());
+    } catch (const std::exception &e) {
+      respondError(id, kRequestFailed, e.what());
+      std::fprintf(stderr, "shaderlab-ls: %s\n", e.what());
+    }
+  };
+  {
+    std::lock_guard lock(requestsMutex_);
+    queued_.insert(key);
+    requests_.push_back(std::move(job));
+  }
+  requestsWake_.notify_one();
+}
+void Server::requestLoop() {
+  for (;;) {
+    std::function<void()> job;
+    {
+      std::unique_lock lock(requestsMutex_);
+      requestsWake_.wait(lock, [this] { return requestsStopping_ || !requests_.empty(); });
+      if (requestsStopping_)
+        return;
+      job = std::move(requests_.front());
+      requests_.pop_front();
+    }
+    job();
+  }
+}
+std::optional<int> Server::documentVersion(const std::string &uri) {
+  std::lock_guard lock(documentsMutex_);
+  auto it = documents_.find(uri);
+  if (it == documents_.end())
+    return std::nullopt;
+  return it->second.version;
 }
 int Server::run() {
   while (!exit_) {
@@ -137,6 +201,14 @@ void Server::dispatch(const json &message) {
   }
   if (method == "exit") {
     exit_ = true;
+    return;
+  }
+  // Only a request still waiting for the request thread can be dropped; the others are answered as they are.
+  if (method == "$/cancelRequest") {
+    std::string key = params.value("id", json()).dump();
+    std::lock_guard lock(requestsMutex_);
+    if (queued_.contains(key))
+      cancelled_.insert(key);
     return;
   }
   if (!initialized_) {
@@ -219,7 +291,7 @@ void Server::dispatch(const json &message) {
       std::lock_guard lock(settingsMutex_);
       context = context_;
     }
-    respond(id, workspaceSymbols(params.value("query", ""), workspaceFor(true), context));
+    defer(id, [this, query = params.value("query", ""), context] { return workspaceSymbols(query, workspaceFor(true), context); });
     return;
   }
   if (method == "workspace/executeCommand") {
@@ -240,8 +312,10 @@ void Server::dispatch(const json &message) {
     return;
   }
   if (method == "textDocument/formatting" || method == "textDocument/rangeFormatting") {
-    auto analysis = snapshot(params.at("textDocument").at("uri").get<std::string>());
-    if (!analysis) {
+    std::string uri = params.at("textDocument").at("uri").get<std::string>();
+    auto analysis = snapshot(uri);
+    auto version = documentVersion(uri);
+    if (!analysis || !version) {
       respond(id, nullptr);
       return;
     }
@@ -255,7 +329,8 @@ void Server::dispatch(const json &message) {
         --last;
       lines = {first, last};
     }
-    respond(id, formatEdits(*analysis, lines));
+    // clang-format may take a while, or hang until it is killed.
+    defer(id, [this, analysis, lines] { return formatEdits(*analysis, lines); }, uri, *version);
     return;
   }
   if (method == "textDocument/completion" || method == "textDocument/hover" || method == "textDocument/definition" ||
@@ -265,7 +340,8 @@ void Server::dispatch(const json &message) {
       method == "textDocument/signatureHelp") {
     std::string uri = params.at("textDocument").at("uri").get<std::string>();
     auto analysis = snapshot(uri);
-    if (!analysis) {
+    auto version = documentVersion(uri);
+    if (!analysis || !version) {
       respond(id, nullptr);
       return;
     }
@@ -307,16 +383,19 @@ void Server::dispatch(const json &message) {
       respond(id, signatureHelp(*analysis, offset, context));
     if (method == "textDocument/definition")
       respond(id, definition(*analysis, offset, context));
-    if (method == "textDocument/references") {
-      bool includeDeclaration = params.value("context", json::object()).value("includeDeclaration", true);
-      respond(id, references(*analysis, uri, offset, includeDeclaration, context, workspaceFor(true)));
-    }
     if (method == "textDocument/documentHighlight")
       respond(id, documentHighlights(*analysis, offset, context));
+    // These look through the workspace, which waits for the index's first crawl.
+    if (method == "textDocument/references") {
+      bool includeDeclaration = params.value("context", json::object()).value("includeDeclaration", true);
+      defer(id, [=, this] { return references(*analysis, uri, offset, includeDeclaration, context, workspaceFor(true)); }, uri, *version);
+    }
     if (method == "textDocument/prepareRename")
-      respond(id, prepareRename(*analysis, offset, context, workspaceFor(true)));
-    if (method == "textDocument/rename")
-      respond(id, rename(*analysis, uri, offset, params.at("newName").get<std::string>(), context, workspaceFor(true)));
+      defer(id, [=, this] { return prepareRename(*analysis, offset, context, workspaceFor(true)); }, uri, *version);
+    if (method == "textDocument/rename") {
+      std::string newName = params.at("newName").get<std::string>();
+      defer(id, [=, this] { return rename(*analysis, uri, offset, newName, context, workspaceFor(true)); }, uri, *version);
+    }
     return;
   }
   if (isRequest)

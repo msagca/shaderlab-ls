@@ -1398,6 +1398,65 @@ def main():
     cache_dir.cleanup()
     capped_project.cleanup()
 
+    print("a slow request")
+    # A clang-format that hangs, and leaves a process of its own holding its output open: killing the clang-format
+    # alone would leave the server waiting on that one.
+    slow_dir = tempfile.TemporaryDirectory()
+    slow_root = pathlib.Path(slow_dir.name).resolve()
+    if sys.platform == "win32":
+        hang = slow_root / "clang-format.cmd"
+        hang.write_text("@echo off\r\nping -n 60 127.0.0.1 >nul\r\n", encoding="utf-8")
+    else:
+        hang = slow_root / "clang-format"
+        hang.write_text("#!/bin/sh\nsleep 60\n", encoding="utf-8")
+        hang.chmod(0o755)
+    (slow_root / "Slow.hlsl").write_text("float Slow(float x) { return x; }\n", encoding="utf-8", newline="\n")
+    server = Client(exe)
+    server.request("initialize", {"processId": None, "rootUri": uri_for(slow_root), "capabilities": {},
+                                  "initializationOptions": {"diagnostics": {"compiler": "none"}, "indexCache": False, "clangFormatPath": str(hang)}})
+    server.notify("initialized", {})
+    slow_uri = open_doc(server, slow_root / "Slow.hlsl")
+    at_slow = {"textDocument": {"uri": slow_uri}, "position": {"line": 0, "character": 7}}
+
+    def answer(server, request_id, timeout):
+        """The response to `request_id`, from what has arrived or arrives within `timeout` seconds."""
+        deadline = time.time() + timeout
+        while True:
+            for message in server.pending:
+                if message.get("id") == request_id:
+                    server.pending.remove(message)
+                    return message
+            try:
+                message = server.messages.get(timeout=max(0.0, deadline - time.time()))
+            except queue.Empty:
+                return None
+            if message.get("id") == request_id:
+                return message
+            server.pending.append(message)
+
+    server.send({"jsonrpc": "2.0", "id": "format", "method": "textDocument/formatting",
+                 "params": {"textDocument": {"uri": slow_uri}, "options": {"tabSize": 4, "insertSpaces": True}}})
+    time.sleep(1)  # for the formatting to have started, rather than to find the document changed when it starts
+    server.send({"jsonrpc": "2.0", "id": "cancelled", "method": "textDocument/references", "params": {**at_slow, "context": {"includeDeclaration": True}}})
+    server.notify("$/cancelRequest", {"id": "cancelled"})
+    server.send({"jsonrpc": "2.0", "id": "modified", "method": "textDocument/references", "params": {**at_slow, "context": {"includeDeclaration": True}}})
+    started = time.time()
+    server.notify("textDocument/didChange", {"textDocument": {"uri": slow_uri, "version": 2},
+                                             "contentChanges": [{"text": "\nfloat Slow(float x) { return x; }\n"}]})
+    hover = server.request("textDocument/hover", {"textDocument": {"uri": slow_uri}, "position": {"line": 1, "character": 7}})
+    check(hover is not None and time.time() - started < 5, "an edit and a hover are taken in while formatting waits on clang-format")
+    formatted = answer(server, "format", 30)
+    check(formatted is not None and time.time() - started > 5 and formatted.get("error", {}).get("code") != -32801,
+          "a clang-format that hangs is given up on")
+    cancelled = answer(server, "cancelled", 5)
+    check(cancelled is not None and cancelled.get("error", {}).get("code") == -32800, "a request cancelled while it waited is answered as cancelled")
+    modified = answer(server, "modified", 5)
+    check(modified is not None and modified.get("error", {}).get("code") == -32801, "one whose document changed while it waited is answered as such")
+    server.request("shutdown", None)
+    server.notify("exit", None)
+    check(server.proc.wait(timeout=10) == 0, "and the server shuts down cleanly")
+    slow_dir.cleanup()
+
     print("edits")
     client.notify("textDocument/didChange", {
         "textDocument": {"uri": valid_uri, "version": 2},
