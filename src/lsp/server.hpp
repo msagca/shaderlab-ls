@@ -3,6 +3,8 @@
 #include <analysis/hlsl_check.hpp>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
+#include <functional>
 #include <index/index.hpp>
 #include <lsp/features.hpp>
 #include <lsp/transport.hpp>
@@ -11,6 +13,7 @@
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -59,6 +62,14 @@ private:
   void workerLoop();
   void runCheck(const std::string &uri);
   std::shared_ptr<const Analysis> snapshot(const std::string &uri);
+  // Answers request `id` on the request thread, with what `work` returns, so that a request that waits on the index
+  // or on clang-format holds up nothing else: edits go on being taken in meanwhile. For a document request, `uri`
+  // and `version` are the document as it was when the request came in, and a request whose document has changed
+  // since is answered with ContentModified rather than for text the client no longer has.
+  void defer(const nlohmann::json &id, std::function<nlohmann::json()> work, std::string uri = {}, int version = 0);
+  void requestLoop();
+  // The version of an open document, or nothing when it isn't open.
+  std::optional<int> documentVersion(const std::string &uri);
   void respond(const nlohmann::json &id, nlohmann::json result);
   void respondError(const nlohmann::json &id, int code, const std::string &message);
   void notify(const std::string &method, nlohmann::json params);
@@ -84,6 +95,15 @@ private:
   std::map<std::string, std::chrono::steady_clock::time_point> pending_;
   bool stopping_ = false;
   std::thread worker_;
+  // The requests waiting for the request thread, and the ones of them $/cancelRequest asked to drop, by their ids'
+  // JSON text.
+  std::mutex requestsMutex_;
+  std::condition_variable requestsWake_;
+  std::deque<std::function<void()>> requests_;
+  std::set<std::string> queued_;
+  std::set<std::string> cancelled_;
+  bool requestsStopping_ = false;
+  std::thread requestThread_;
   bool watching_ = false; // the client reports file changes
   std::optional<std::filesystem::path> indexCache_; // the indexCache setting: a folder, or empty for none
   int nextRequest_ = 1;
