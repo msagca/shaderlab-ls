@@ -54,9 +54,10 @@ local function newest_source()
 end
 
 -- Set vim.g.shaderlab_ls_auto_build = false to be told about a stale executable rather than have one built.
--- Restarting the server re-reads the config file, so anything tracked in a file-local there is reset by the very
--- restart a finished build performs. That turns "build at most once" into a build every restart, and a build that
--- cannot succeed into a loop of them. The state that must outlive a reload therefore lives past it.
+-- `require` keeps this module, and the state in it, across the restarts that re-read lsp/shaderlab_ls.lua. The
+-- state still lives in a global, because a plugin reloader that clears package.loaded runs this file again: with a
+-- fresh table, a session would forget the build it has running and start another over it, or retry, on every
+-- reload, one that cannot succeed.
 local state = _G.__shaderlab_ls or {}
 _G.__shaderlab_ls = state
 local log = vim.fs.joinpath(vim.fn.stdpath 'log', 'shaderlab-ls-build.log')
@@ -142,7 +143,18 @@ end
 
 local function discard_aside()
   state.aside = nil
-  for _, path in ipairs(moved_images()) do pcall(vim.uv.fs_unlink, path) end
+end
+
+-- Deletes the images builds moved aside, once there is an executable at `built` to run instead. Windows refuses to
+-- delete an image a process is still running from, and the server this session ran until its restart is one, for
+-- the moment it takes to exit; so a sweep that leaves any behind tries again, `tries` more times.
+local function sweep(tries)
+  if not mtime(built) then return end
+  local left = false
+  for _, path in ipairs(moved_images()) do
+    if not vim.uv.fs_unlink(path) then left = true end
+  end
+  if left and (tries or 0) > 0 then vim.defer_fn(function() sweep(tries - 1) end, 2000) end
 end
 
 -- Bring the clients onto whatever is at `built` now. Re-enabling re-reads the config and runs it over the loaded
@@ -196,6 +208,8 @@ local function finish()
   state.running = false
   drop_lock()
   restart()
+  -- After the restart, not before: until then the old server may still be running from a moved image.
+  sweep(15)
 end
 
 local function build()
@@ -405,7 +419,13 @@ end
 function M.refresh(force)
   if not vim.uv.fs_stat(sources) then return end  -- the config file alone, copied somewhere, not the repository
   if force then state.attempted = nil end
-  if state.running or state.attempted then return end
+  if state.running then return end
+  -- Once a session, for what an earlier one could not delete: Windows had it running until that session ended.
+  if not state.swept then
+    state.swept = true
+    sweep()
+  end
+  if state.attempted then return end
   -- A current executable settles the question for the session as an attempt does. Otherwise every client start,
   -- one per shader opened, would walk src/ again; an update mid-session asks again with force.
   state.attempted = true
