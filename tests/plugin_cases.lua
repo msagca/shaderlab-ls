@@ -89,9 +89,19 @@ local function current()
   return found and provision.status().current
 end
 
+-- The images builds moved aside and that are still in build/.
+local function moved()
+  local count = 0
+  for name in vim.fs.dir(vim.fs.joinpath(fixture, 'build')) do
+    if name:match '^shaderlab%-ls%.old%-' then count = count + 1 end
+  end
+  return count
+end
+
 local function finish()
   log('builds ' .. builds())
   log('current ' .. tostring(current()))
+  log('moved ' .. moved())
   log('enabled ' .. tostring(vim.lsp.is_enabled 'shaderlab_ls'))
   log('clients ' .. #clients())
   log('built ' .. tostring(built()))
@@ -152,12 +162,13 @@ end
 -- A stale executable serves the buffer while its replacement is built, and the buffer is moved onto the
 -- replacement when it lands: a second client for the same buffer, and the first one detached. The old client shuts
 -- down while the new one initializes, so either can finish first; the case waits for both, and for the old one to go.
+-- It waits as well for the image the old server ran from to be deleted, which Windows allows only once it has exited.
 cases.stale = function()
   vim.lsp.enable 'shaderlab_ls'
   open()
   until_(function()
     return said 'shaderlab%-ls built' and vim.list_contains(detachments, 1) and #clients() == 1
-      and vim.iter(attachments):any(function(id) return id > 1 end)
+      and vim.iter(attachments):any(function(id) return id > 1 end) and moved() == 0
   end)
 end
 

@@ -358,11 +358,15 @@ def main():
     check(before(lines, r"^notify .*shaderlab-ls built", r"^attach buf=1 client=2") and value(lines, "clients") == "1",
           "and the same buffer is moved onto the new server")
     check(value(lines, "current") == "true", "the build leaves an executable that is current")
+    check(value(lines, "moved") == "0", "the image the stale server ran from is deleted once it has exited")
 
     print("\nan executable newer than the sources")
     fixture = fixture_for("current", server, stale=False)
+    # An image a build moved aside in an earlier session, one Windows would not let that session delete.
+    shutil.copy(server, fixture / "build" / ("shaderlab-ls.old-123456" + (".exe" if sys.platform == "win32" else "")))
     lines, stderr = run("current", fixture, timeout=60)
     ran_cleanly(lines, stderr, "current")
+    check(value(lines, "moved") == "0", "an image an earlier session moved aside is deleted")
     check(builds(lines) == 0, "nothing is built for a checkout that is current")
     check(len(attaches(lines)) == 1, "the server starts straight away")
     check(not logged(lines, r"^notify"), "and says nothing about it")
