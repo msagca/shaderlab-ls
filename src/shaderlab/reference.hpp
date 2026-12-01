@@ -9,6 +9,8 @@ struct Entry {
   std::string_view detail; // signature or short label
   std::string_view doc;
   std::string_view snippet = {}; // LSP snippet body, empty for plain insertion
+  // A LightMode value the Built-in Render Pipeline renders, whose passes it compiles with UNITY_PASS_<VALUE>.
+  bool builtInPass = false;
 };
 // Keywords valid directly inside each block (commands are listed separately).
 std::span<const Entry> shaderBlockKeywords();

@@ -7,6 +7,7 @@
 #include <format/formatter.hpp>
 #include <lsp/semantic_tokens.hpp>
 #include <lsp/server.hpp>
+#include <shaderlab/parser.hpp>
 #include <unity/project.hpp>
 using json = nlohmann::json;
 namespace sls {
@@ -628,13 +629,20 @@ json Server::codeActions(const Analysis &analysis, const std::string &uri, const
     command("Check the default variant again", json::array({uri}));
   // A [_Prop] that names no property: declare it.
   const json diagnostics = params.value("context", json::object()).value("diagnostics", json::array());
+  // Known by its code, and the property by what the diagnostic covers, so that rewording the message changes nothing.
   for (const json &diagnostic : diagnostics) {
-    std::string message = diagnostic.value("message", "");
-    const std::string prefix = "Material property '";
-    size_t close = message.find("' is not declared");
-    if (analysis.kind != DocumentKind::ShaderLab || !message.starts_with(prefix) || close == std::string::npos)
+    const json code = diagnostic.value("code", json());
+    if (analysis.kind != DocumentKind::ShaderLab || !code.is_string() || code.get<std::string>() != kUndeclaredPropertyCode ||
+        !diagnostic.contains("range"))
       continue;
-    std::string name = message.substr(prefix.size(), close - prefix.size());
+    const json &covers = diagnostic["range"];
+    size_t begin = analysis.lines.toOffset(analysis.text, {covers.at("start").at("line").get<int>(), covers.at("start").at("character").get<int>()}, encoding);
+    size_t end = analysis.lines.toOffset(analysis.text, {covers.at("end").at("line").get<int>(), covers.at("end").at("character").get<int>()}, encoding);
+    std::string name = begin < end ? analysis.text.substr(begin, end - begin) : std::string();
+    if (name.size() >= 2 && name.front() == '[' && name.back() == ']')
+      name = name.substr(1, name.size() - 2); // [_Prop]
+    if (name.empty() || !isIdentStart(name[0]) || !std::all_of(name.begin(), name.end(), isIdentChar) || analysis.shader.findProperty(name))
+      continue;
     const Scope *properties = nullptr;
     for (const Scope &scope : analysis.shader.scopes) {
       if (scope.kind == ScopeKind::Properties && !properties)
