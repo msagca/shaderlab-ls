@@ -1539,6 +1539,21 @@ def main():
     server.proc.wait(timeout=10)
     upgrade_dir.cleanup()
 
+    print("malformed input")
+    server = Client(exe)
+    try:
+        init = server.request("initialize", {"processId": None, "rootUri": None, "capabilities": {},
+                                             "initializationOptions": {"diagnostics": {"compiler": "none", "delay": "soon"}}})
+    except AssertionError:
+        init = None
+    check(init is not None and "capabilities" in init, "a setting of the wrong type does not fail initialize")
+    server.notify("initialized", {})
+    # A length no message comes near: read past rather than allocated, so the server is still there to answer.
+    server.proc.stdin.write(b"Content-Length: 1000000000000\r\n\r\n")
+    server.proc.stdin.close()
+    code = server.proc.wait(timeout=10)
+    check(code == 1, f"a corrupt Content-Length ends the session cleanly at the end of its input, not in a crash: {code}")
+
     print("edits")
     client.notify("textDocument/didChange", {
         "textDocument": {"uri": valid_uri, "version": 2},
