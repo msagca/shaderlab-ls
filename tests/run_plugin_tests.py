@@ -98,9 +98,10 @@ SHADERS = {
 }
 
 
-def fixture_for(case, server, stale=None, fail=False):
+def fixture_for(case, server, stale=None, fail=False, newer=()):
     """A checkout to run `case` against: the real plugin files, a fake build, and optionally an executable in
-    build/ already. `stale` says whether that executable is older than the sources or newer than them."""
+    build/ already. `stale` says whether that executable is older than the sources or newer than them. `newer` names
+    files, relative to the checkout, written after the executable was."""
     fixture = pathlib.Path(tempfile.mkdtemp(prefix=f"shaderlab-plugin-{case}-"))
     fixtures.append(fixture)
     windows = sys.platform == "win32"
@@ -142,12 +143,18 @@ def fixture_for(case, server, stale=None, fail=False):
         (fixture / "build").mkdir(exist_ok=True)
         shutil.copy(server, fixture / "build" / exe_name)
         # mtimes are the whole staleness test, so they are set rather than left to the order the files were copied
-        # in. An hour is far more than the second the comparison works in.
+        # in. An hour is far more than the second the comparison works in. Both are in the past, so a file in
+        # `newer` falls between the executable and a build run now.
         now = time.time()
-        executable, sources = (now - HOUR, now) if stale else (now, now - HOUR)
+        executable, sources = (now - HOUR, now) if stale else (now - HOUR, now - 2 * HOUR)
         os.utime(fixture / "build" / exe_name, (executable, executable))
         for path in (fixture / "src" / "main.cpp", fixture / "CMakeLists.txt"):
             os.utime(path, (sources, sources))
+        for name in newer:
+            path = fixture / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n", encoding="utf-8")
+            os.utime(path, (now - HOUR / 2, now - HOUR / 2))
 
     return fixture
 
@@ -284,6 +291,7 @@ def main():
     # The old client shuts down while the new one starts, so the two can be logged in either order.
     check(before(lines, r"^notify .*shaderlab-ls built", r"^attach buf=1 client=2") and value(lines, "clients") == "1",
           "and the same buffer is moved onto the new server")
+    check(value(lines, "current") == "true", "the build leaves an executable that is current")
 
     print("\nan executable newer than the sources")
     fixture = fixture_for("current", server, stale=False)
@@ -292,6 +300,23 @@ def main():
     check(builds(lines) == 0, "nothing is built for a checkout that is current")
     check(len(attaches(lines)) == 1, "the server starts straight away")
     check(not logged(lines, r"^notify"), "and says nothing about it")
+
+    print("\na change to a file under src/ that the build does not read")
+    fixture = fixture_for("unused_source", server, stale=False, newer=["src/CLAUDE.md", "src/lsp/notes.txt"])
+    lines, stderr = run("unused_source", fixture, timeout=60)
+    ran_cleanly(lines, stderr, "unused_source")
+    check(builds(lines) == 0, "nothing is built")
+    check(value(lines, "current") == "true", "the executable is current")
+    check(value(lines, "walks") == "1", "and src/ is walked once, however many shaders are opened")
+
+    for name, newer in (("CMakePresets.json", "CMakePresets.json"),
+                        ("a deeply nested header", "src/a/b/c/d/e/f/g/h/i/deep.hpp")):
+        print(f"\na change to {name}")
+        fixture = fixture_for("build_input", server, stale=False, newer=[newer])
+        lines, stderr = run("build_input", fixture)
+        ran_cleanly(lines, stderr, "build_input")
+        check(builds(lines) == 1, f"{name} is built for")
+        check(value(lines, "current") == "true", "and the executable is current afterwards")
 
     print("\na build that fails")
     fixture = fixture_for("failing_build", server, stale=True, fail=True)
