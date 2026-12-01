@@ -5,11 +5,11 @@
 namespace fs = std::filesystem;
 namespace sls {
 bool isShaderSource(const fs::path &path) {
-  std::string extension = toLower(path.extension().string());
+  std::string extension = toLower(utf8(path.extension()));
   return extension == ".shader" || extension == ".hlsl" || extension == ".cginc" || extension == ".hlslinc" || extension == ".compute";
 }
 bool isSkippedFolder(const fs::path &name) {
-  std::string text = name.string();
+  std::string text = utf8(name);
   if (text.empty())
     return false;
   if (text.front() == '.' || text.back() == '~')
@@ -55,7 +55,7 @@ bool underRoots(const fs::path &path, const std::vector<fs::path> &roots) {
     std::string_view relative = std::string_view(key).substr(rootKey.size());
     bool skipped = false;
     for (size_t slash = relative.find('/'); slash != std::string_view::npos; slash = relative.find('/')) {
-      skipped = skipped || isSkippedFolder(fs::path(std::string(relative.substr(0, slash))));
+      skipped = skipped || isSkippedFolder(pathFromUtf8(relative.substr(0, slash)));
       relative.remove_prefix(slash + 1);
     }
     if (!skipped)

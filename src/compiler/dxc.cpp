@@ -222,7 +222,7 @@ namespace {
     wchar_t path[MAX_PATH];
     if (GetModuleFileNameW(static_cast<HMODULE>(library), path, MAX_PATH))
       return displayPath(fs::path(path));
-    return fallback.string();
+    return utf8(fallback);
   }
 #else
   void *openLibrary(const fs::path &path) {
@@ -236,7 +236,7 @@ namespace {
     if (void *create = dlsym(library, "DxcCreateInstance"); create && dladdr(create, &info) && info.dli_fname) {
       return displayPath(fs::path(info.dli_fname));
     }
-    return fallback.string();
+    return utf8(fallback);
   }
 #endif
 } // namespace

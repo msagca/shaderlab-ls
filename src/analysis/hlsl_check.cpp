@@ -308,7 +308,7 @@ namespace {
       out_.push_back(std::move(diagnostic));
     }
     bool isDocument(const std::string &file) const {
-      return file == docName_ || pathKey(fs::path(file)) == docKey_;
+      return file == docName_ || pathKey(pathFromUtf8(file)) == docKey_;
     }
     Span documentSpan(const CompilerMessage &message) const {
       size_t line = static_cast<size_t>(std::max(message.line - 1, 0));

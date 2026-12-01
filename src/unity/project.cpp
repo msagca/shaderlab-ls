@@ -92,7 +92,7 @@ namespace {
         try {
           auto json = nlohmann::json::parse(*text);
           if (json.is_string() && !json.get<std::string>().empty())
-            roots.push_back(fs::path(json.get<std::string>()));
+            roots.push_back(pathFromUtf8(json.get<std::string>()));
         } catch (...) {
         }
       }
@@ -149,12 +149,12 @@ UnityProject::UnityProject(fs::path root, const fs::path &editorOverride)
         for (const auto &entry : fs::directory_iterator(hub, ec)) {
           if (!isDirectory(entry.path() / "Editor" / "Data"))
             continue;
-          auto numbers = versionNumbers(entry.path().filename().string());
+          auto numbers = versionNumbers(utf8(entry.path().filename()));
           if (numbers > best) {
             best = numbers;
             editorData_ = entry.path() / "Editor" / "Data";
             if (editorVersion_.empty() || root_.empty())
-              editorVersion_ = entry.path().filename().string();
+              editorVersion_ = utf8(entry.path().filename());
           }
         }
       }
@@ -173,7 +173,7 @@ UnityProject::UnityProject(fs::path root, const fs::path &editorOverride)
             continue;
           std::string version = info["version"].get<std::string>();
           if (version.rfind("file:", 0) == 0) {
-            localPackages_[name] = (root_ / "Packages" / fs::path(version.substr(5))).lexically_normal();
+            localPackages_[name] = (root_ / "Packages" / pathFromUtf8(version.substr(5))).lexically_normal();
           }
         }
       } catch (...) {
@@ -197,6 +197,7 @@ fs::path UnityProject::dxcLibrary() const {
   return isFile(library) ? library : fs::path();
 }
 std::optional<fs::path> UnityProject::resolvePackage(const std::string &name) const {
+  const fs::path folder = pathFromUtf8(name);
   {
     std::lock_guard lock(cacheMutex_);
     auto it = packageCache_.find(name);
@@ -204,15 +205,15 @@ std::optional<fs::path> UnityProject::resolvePackage(const std::string &name) co
       return it->second;
   }
   std::optional<fs::path> found;
-  if (!root_.empty() && isDirectory(root_ / "Packages" / name)) {
-    found = root_ / "Packages" / name;
+  if (!root_.empty() && isDirectory(root_ / "Packages" / folder)) {
+    found = root_ / "Packages" / folder;
   } else if (auto local = localPackages_.find(name); local != localPackages_.end() && isDirectory(local->second)) {
     found = local->second;
   } else if (!root_.empty()) {
     std::error_code ec;
     fs::file_time_type newest{};
     for (const auto &entry : fs::directory_iterator(root_ / "Library" / "PackageCache", ec)) {
-      std::string dirName = entry.path().filename().string();
+      std::string dirName = utf8(entry.path().filename());
       if (dirName.size() > name.size() && dirName.compare(0, name.size(), name) == 0 && dirName[name.size()] == '@') {
         auto time = fs::last_write_time(entry.path(), ec);
         if (!found || time > newest) {
@@ -223,8 +224,8 @@ std::optional<fs::path> UnityProject::resolvePackage(const std::string &name) co
     }
   }
   if (!found && !editorData_.empty() &&
-      isDirectory(editorData_ / "Resources" / "PackageManager" / "BuiltInPackages" / name)) {
-    found = editorData_ / "Resources" / "PackageManager" / "BuiltInPackages" / name;
+      isDirectory(editorData_ / "Resources" / "PackageManager" / "BuiltInPackages" / folder)) {
+    found = editorData_ / "Resources" / "PackageManager" / "BuiltInPackages" / folder;
   }
   if (found) {
     std::lock_guard lock(cacheMutex_);
@@ -240,7 +241,7 @@ std::optional<fs::path> UnityProject::resolveInclude(std::string_view rawName, c
   }
   if (name.empty())
     return std::nullopt;
-  fs::path asPath = fs::path(std::u8string(name.begin(), name.end()));
+  fs::path asPath = pathFromUtf8(name);
   if (asPath.is_absolute()) {
     if (isFile(asPath))
       return asPath.lexically_normal();
@@ -250,7 +251,7 @@ std::optional<fs::path> UnityProject::resolveInclude(std::string_view rawName, c
     size_t slash = name.find('/', 9);
     if (slash != std::string::npos) {
       if (auto package = resolvePackage(name.substr(9, slash - 9))) {
-        fs::path candidate = *package / fs::path(name.substr(slash + 1));
+        fs::path candidate = *package / pathFromUtf8(name.substr(slash + 1));
         if (isFile(candidate))
           return candidate.lexically_normal();
       }
