@@ -128,7 +128,8 @@ end
 local function move_aside()
   if not vim.uv.fs_stat(built) then return end
   local moved = (built:gsub('%.exe$', '')) .. '.old-' .. tostring(vim.uv.hrtime()):sub(-6) .. (windows and '.exe' or '')
-  if pcall(vim.uv.fs_rename, built, moved) then state.aside = moved end
+  -- fs_rename reports a failure by returning nil, not by raising, so pcall would take one for success.
+  if vim.uv.fs_rename(built, moved) then state.aside = moved end
 end
 
 -- A build that fails must leave what was working exactly where it was. Moving the old executable out of the way is
@@ -302,7 +303,10 @@ local function download(version, done)
           if unpacked.code ~= 0 or not vim.uv.fs_stat(built) then
             pcall(vim.uv.fs_unlink, built)
             restore_aside()
-            return done(false, 'could not unpack ' .. asset)
+            -- tar's own words, which say whether the archive or the folder was the trouble.
+            local why = vim.trim(((unpacked.stderr or ''):gsub('%s+', ' ')))
+            if why == '' and unpacked.code == 0 then why = 'no executable in it' end
+            return done(false, ('could not unpack %s%s'):format(asset, why ~= '' and ' (' .. why .. ')' or ''))
           end
           -- Unpacking is not running. A Linux binary links against the glibc of the runner that built it, and an
           -- older distribution cannot load it; kept, it would be current from here on and fail at every start.
