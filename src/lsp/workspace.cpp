@@ -1,3 +1,4 @@
+#include <common/recent_cache.hpp>
 #include <common/util.hpp>
 #include <index/files.hpp>
 #include <lsp/workspace.hpp>
@@ -75,19 +76,21 @@ std::shared_ptr<const Analysis> Workspace::analysis(const fs::path &path) const 
   if (auto it = open_.find(key); it != open_.end())
     return it->second.analysis;
   static std::mutex mutex;
-  static std::map<std::string, std::pair<std::shared_ptr<const std::string>, std::shared_ptr<const Analysis>>> cache;
+  // The files analyzed last. A references search or a rename for a common name analyzes most of the workspace, and
+  // keeping every one of those for the session would keep most of the workspace analyzed in memory.
+  static RecentCache<std::pair<std::shared_ptr<const std::string>, std::shared_ptr<const Analysis>>> cache(256);
   auto text = readCached(path);
   if (!text)
     return nullptr;
   {
     std::lock_guard lock(mutex);
     // The same text as last time is the same file as last time: readCached hands out one string per version.
-    if (auto it = cache.find(key); it != cache.end() && it->second.first == text)
-      return it->second.second;
+    if (auto *entry = cache.find(key); entry && entry->first == text)
+      return entry->second;
   }
   auto analysis = analyze(path, *text);
   std::lock_guard lock(mutex);
-  cache[key] = {text, analysis};
+  cache.put(key, {text, analysis});
   return analysis;
 }
 std::string Workspace::uri(const fs::path &path) const {

@@ -281,6 +281,10 @@ void Server::dispatch(const json &message) {
       documents_.erase(uri);
     }
     index_.documentClosed(uriToPath(uri));
+    {
+      std::lock_guard lock(outerMutex_);
+      outerCache_.erase(pathKey(uriToPath(uri)));
+    }
     notify("textDocument/publishDiagnostics", {{"uri", uri}, {"diagnostics", json::array()}});
     return;
   }
