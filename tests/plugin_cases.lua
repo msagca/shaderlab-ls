@@ -305,6 +305,12 @@ cases.glsl_mask = function()
   local masked, ranges = glsl._mask(text, 'utf-16')
   log('masked ' .. vim.json.encode(masked))
   log('ranges ' .. vim.json.encode(ranges))
+  -- A string with an escaped quote in it hides the GLSLPROGRAM after that quote; one with no closing quote ends at
+  -- its line, and hides nothing on the next.
+  local _, escaped = glsl._mask('Pass { Name "a\\" GLSLPROGRAM b ENDGLSL" }\n', 'utf-16')
+  log('escaped ' .. vim.json.encode(escaped))
+  local _, unterminated = glsl._mask('Pass { Name "a\n GLSLPROGRAM b ENDGLSL "c" }\n', 'utf-16')
+  log('unterminated ' .. vim.json.encode(unterminated))
   finish()
 end
 

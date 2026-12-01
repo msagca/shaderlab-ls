@@ -17,6 +17,8 @@ local closers = {
   GLSLPROGRAM = 'ENDGLSL', GLSLINCLUDE = 'ENDGLSL',
 }
 
+-- A block ends at the first whole-word closer, comments in it included, as the server's lexer finds it. Skipping
+-- comments here alone would hand the GLSL server a block the server takes to have ended.
 local function find_word(text, word, from)
   while true do
     local s, e = text:find(word, from, true)
@@ -45,7 +47,20 @@ local function scan(text)
         i = s + 1
       end
     elseif c == '"' then
-      i = (text:find('"', s + 1, true) or #text) + 1
+      -- As the server's lexer reads a string: a backslash escapes the character after it, and a string with no
+      -- closing quote ends at the end of its line.
+      local j = s + 1
+      while j <= #text do
+        local d = text:sub(j, j)
+        if d == '\\' then
+          j = j + 2
+        elseif d == '"' or d == '\n' then
+          break
+        else
+          j = j + 1
+        end
+      end
+      i = j + 1
     else
       local e = select(2, text:find('^[%w_]+', s))
       local word = text:sub(s, e)
