@@ -128,7 +128,8 @@ end
 local function move_aside()
   if not vim.uv.fs_stat(built) then return end
   local moved = (built:gsub('%.exe$', '')) .. '.old-' .. tostring(vim.uv.hrtime()):sub(-6) .. (windows and '.exe' or '')
-  if pcall(vim.uv.fs_rename, built, moved) then state.aside = moved end
+  -- fs_rename reports a failure by returning nil, not by raising, so pcall would take one for success.
+  if vim.uv.fs_rename(built, moved) then state.aside = moved end
 end
 
 -- A build that fails must leave what was working exactly where it was. Moving the old executable out of the way is
@@ -155,8 +156,45 @@ local function restart()
   vim.lsp.enable(M.name)
 end
 
+-- The state above is per process, but build/ is shared by every Neovim running this checkout. Two started after
+-- the same update would both find the executable stale, and both would move it aside and build or unpack into
+-- build/ at once. Whoever creates this file first does the work; the others wait for it to go, then pick up what
+-- was left. It holds its owner's pid and host, so a lock left by a Neovim that died mid-build is not waited on.
+local lock = vim.fs.joinpath(root, 'build', '.lock')
+local lock_lifetime = 2 * 60 * 60  -- seconds; longer than any build, so an older lock was left behind
+
+local function take_lock()
+  pcall(vim.fn.mkdir, vim.fs.dirname(lock), 'p')
+  local fd = vim.uv.fs_open(lock, 'wx', 420)
+  if not fd then return false end
+  vim.uv.fs_write(fd, ('%d %s\n'):format(vim.fn.getpid(), vim.uv.os_gethostname() or ''))
+  vim.uv.fs_close(fd)
+  state.locked = true
+  return true
+end
+
+local function drop_lock()
+  if state.locked then pcall(vim.uv.fs_unlink, lock) end
+  state.locked = nil
+end
+
+-- Whether the lock's owner is gone. Its pid can only be checked on its own host: a checkout on a shared drive may
+-- be locked from another machine, and age alone answers for that.
+local function abandoned()
+  local age = os.time() - (mtime(lock) or 0)
+  if age > lock_lifetime then return true end
+  local ok, lines = pcall(vim.fn.readfile, lock)
+  local pid, host = ((ok and lines[1]) or ''):match '^(%d+)%s*(.-)%s*$'
+  if not pid or host ~= (vim.uv.os_gethostname() or '') then return false end
+  local alive, _, name = vim.uv.kill(tonumber(pid), 0)
+  return not alive and name == 'ESRCH'
+end
+
+vim.api.nvim_create_autocmd('VimLeavePre', { callback = drop_lock, desc = 'Release the shaderlab-ls build lock' })
+
 local function finish()
   state.running = false
+  drop_lock()
   restart()
 end
 
@@ -265,7 +303,10 @@ local function download(version, done)
           if unpacked.code ~= 0 or not vim.uv.fs_stat(built) then
             pcall(vim.uv.fs_unlink, built)
             restore_aside()
-            return done(false, 'could not unpack ' .. asset)
+            -- tar's own words, which say whether the archive or the folder was the trouble.
+            local why = vim.trim(((unpacked.stderr or ''):gsub('%s+', ' ')))
+            if why == '' and unpacked.code == 0 then why = 'no executable in it' end
+            return done(false, ('could not unpack %s%s'):format(asset, why ~= '' and ' (' .. why .. ')' or ''))
           end
           -- Unpacking is not running. A Linux binary links against the glibc of the runner that built it, and an
           -- older distribution cannot load it; kept, it would be current from here on and fail at every start.
@@ -295,18 +336,51 @@ end
 
 -- A release if there is one for this machine, the checkout's own build otherwise, and the build as the fallback
 -- when a download cannot be had at all: offline, behind a proxy, or a platform with no asset.
+-- Whether what is at `built` is what this checkout should be serving. A released binary is current for the version
+-- it was released as: sources that moved on since that tag are unreleased, and rebuilding for them would demand the
+-- toolchain the release exists to spare people; bump the version, or set vim.g.shaderlab_ls_download = false, to
+-- build what is in the checkout instead.
+local function current()
+  local have = mtime(built)
+  if not have then return false end
+  if installed_release() ~= nil and installed_release() == release_version() then return true end
+  return have >= newest_source()
+end
+
+-- Another Neovim holds the lock: wait for it to go, then take what that one left. Its failures are its own to
+-- report, and building again here would only repeat them, so this one reports staleness and goes no further.
+local function wait_for_lock()
+  if vim.uv.fs_stat(lock) and not abandoned() then return vim.defer_fn(wait_for_lock, 1000) end
+  if not current() then
+    state.error = 'another Neovim was providing the executable, and what it left is not current'
+    vim.notify('shaderlab-ls: ' .. state.error, vim.log.levels.WARN)
+  end
+  finish()
+end
+
+-- A release if there is one for this machine, the checkout's own build otherwise, and the build as the fallback
+-- when a download cannot be had at all: offline, behind a proxy, or a platform with no asset.
 local function provide()
   state.attempted = true
   state.running = true
   local version = release_version()
   local buildable = vim.g.shaderlab_ls_auto_build ~= false
-  if vim.g.shaderlab_ls_download == false or not version or not asset_for(version) then
-    if buildable then return build() end
+  local downloadable = vim.g.shaderlab_ls_download ~= false and version and asset_for(version)
+  if not downloadable and not buildable then
     state.running = false
     state.error = 'the executable is out of date and neither downloading nor building is enabled'
     vim.notify('shaderlab-ls: ' .. state.error, vim.log.levels.WARN)
     return
   end
+  if not take_lock() then
+    if not abandoned() then
+      vim.notify 'shaderlab-ls: another Neovim is providing the executable; waiting for it'
+      return wait_for_lock()
+    end
+    pcall(vim.uv.fs_unlink, lock)
+    if not take_lock() then return wait_for_lock() end  -- another one took it over first
+  end
+  if not downloadable then return build() end
   download(version, function(ok, err)
     if ok then
       state.error = nil
@@ -317,21 +391,11 @@ local function provide()
       vim.notify(('shaderlab-ls: %s; building from the checkout instead'):format(err), vim.log.levels.WARN)
       return build()
     end
-    state.running = false
     state.error = err
     vim.notify('shaderlab-ls: ' .. err, vim.log.levels.ERROR)
+    state.running = false
+    drop_lock()
   end)
-end
-
--- Whether what is at `built` is what this checkout should be serving. A released binary is current for the version
--- it was released as: sources that moved on since that tag are unreleased, and rebuilding for them would demand the
--- toolchain the release exists to spare people; bump the version, or set vim.g.shaderlab_ls_download = false, to
--- build what is in the checkout instead.
-local function current()
-  local have = mtime(built)
-  if not have then return false end
-  if installed_release() ~= nil and installed_release() == release_version() then return true end
-  return have >= newest_source()
 end
 
 --- Provide the executable if what is there is missing or behind, and restart the server when one lands.
