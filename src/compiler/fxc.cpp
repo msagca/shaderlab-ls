@@ -116,7 +116,10 @@ CompileResult Fxc::compile(const std::string &source, const std::string &sourceN
   Macros macros(defines);
   ID3DBlob *code = nullptr;
   ID3DBlob *errors = nullptr;
-  UINT flags = D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY | D3DCOMPILE_SKIP_OPTIMIZATION;
+  // With the optimizer on, as Unity compiles. Some warnings depend on it: without it, FXC's flow analysis takes a
+  // function with an early return for one that can leave its result unset (X4000), and it never finds the loops it
+  // can't unroll.
+  UINT flags = D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY;
   HRESULT hr = reinterpret_cast<D3DCompileFn>(compile_)(source.data(), source.size(), sourceName.c_str(), macros.list.data(), &include, entry.c_str(), profile.c_str(), flags, 0, &code, &errors);
   result.success = SUCCEEDED(hr);
   result.messages = parseFxcMessages(blobText(errors));

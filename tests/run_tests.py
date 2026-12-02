@@ -750,6 +750,29 @@ def main():
                   "DXC's missing entry point goes on the #pragma naming it: " + str([(x["range"]["start"]["line"], x["message"]) for x in d]))
         else:
             skip("DXC's missing entry point", "no DXC")
+    print("an early return")
+    if compiler == "fxc":
+        with tempfile.TemporaryDirectory() as temp:
+            early = pathlib.Path(temp) / "Early.shader"
+            early.write_text("\n".join([
+                'Shader "Tests/Early" { SubShader { Pass {',
+                "    HLSLPROGRAM",
+                "    #pragma vertex vert",
+                "    #pragma fragment frag",
+                "    float4 vert(float4 p : POSITION) : SV_POSITION { return p; }",
+                "    float Half(float x) { if (x > 0.5) return 1; return 0; }",
+                "    float4 frag(float4 pos : SV_POSITION) : SV_Target { return Half(pos.x); }",
+                "    ENDHLSL",
+                "} } }",
+                "",
+            ]), encoding="utf-8", newline="\n")
+            early_uri = open_doc(client, early)
+            d = diags(client, early_uri)
+            # FXC with its optimizer off takes Half's result for one that may be unset (X4000); Unity compiles with it on.
+            check(not any(x.get("code") == "X4000" for x in d), "is not taken for an unset result: " + str([x["message"] for x in d]))
+            client.notify("textDocument/didClose", {"textDocument": {"uri": early_uri}})
+    else:
+        skip("an early return under FXC", "no FXC")
 
     print("completion.shader")
     completion = FIXTURES / "completion.shader"
