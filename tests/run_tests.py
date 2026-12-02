@@ -210,10 +210,12 @@ def main():
         moved = [x for x in d if "undefinedThing" in x["message"]]
         check(has(d, 38, "undeclared identifier 'undefinedThing'", 1, compiler) and moved[0]["range"]["start"]["character"] == 64,
               "a compile error moves down with the lines added above it")
+        # Version 2's own compile publishes next; taken here, it can't be mistaken for what version 3 publishes.
+        client.diagnostics(uri, 1)
         edited = added + text.replace("undefinedThing", "undefinedThing2")
         client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": edited}]})
         d = client.diagnostics(uri, 1)
-        check(not any("undefinedThing" in x["message"] for x in d), "and one on code that was edited goes until the next compile")
+        check(not any("'undefinedThing'" in x["message"] for x in d), "and one on code that was edited goes until the next compile")
         client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 4}, "contentChanges": [{"text": text}]})
         diags(client, uri)
     else:
