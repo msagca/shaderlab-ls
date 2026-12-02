@@ -480,9 +480,10 @@ std::vector<std::shared_ptr<const CachedFile>> Server::outerContext(const std::s
   // The includers as they are now; the context is worked out again only when one of them changed, not whenever this
   // file does.
   Workspace workspace = workspaceFor(false);
-  constexpr size_t kIncluders = 16, kFiles = 400;
+  // The includers, nearest first, whose declarations an include file is taken to see, and how many files they bring.
+  constexpr size_t kContextIncluders = 16, kFiles = 400;
   std::vector<std::shared_ptr<const Analysis>> includers;
-  for (const std::filesystem::path &path : index_.includers(analysis.path, kIncluders)) {
+  for (const std::filesystem::path &path : index_.includers(analysis.path, kContextIncluders)) {
     if (auto includer = workspace.analysis(path))
       includers.push_back(std::move(includer));
   }
@@ -537,8 +538,8 @@ std::vector<std::shared_ptr<const Analysis>> Server::includerAnalyses(const std:
     return {};
   // Code is faded only when no includer compiles it, which checking some of them cannot tell. A file with more
   // includers than are worth analyzing gets none, and its #if directives are worked out on their own.
-  constexpr size_t kIncluders = 8;
-  if (direct.size() > kIncluders)
+  constexpr size_t kFadingIncluders = 8;
+  if (direct.size() > kFadingIncluders)
     return {};
   Workspace workspace = workspaceFor(false);
   std::vector<std::shared_ptr<const Analysis>> result;
@@ -923,7 +924,10 @@ void Server::applySettings(const json &settings) {
     // The switch this setting replaced.
     if (diagnostics.contains("fxc") && diagnostics["fxc"] == false)
       checkOptions_.compiler = CompilerChoice::None;
-    debounce_ = std::chrono::milliseconds(diagnostics.value("delay", static_cast<int>(debounce_.count())));
+    // Checked like every other setting: json::value() throws on a value of the wrong type, which would stop the
+    // settings after it from applying, and fail initialize outright.
+    if (diagnostics.contains("delay") && diagnostics["delay"].is_number())
+      debounce_ = std::chrono::milliseconds(std::max(0, diagnostics["delay"].get<int>()));
   }
 }
 AnalyzeOptions Server::analyzeOptions(const std::vector<std::string> &variant) {
@@ -1035,7 +1039,7 @@ void Server::workerLoop() {
     try {
       runCheck(uri);
     } catch (const std::exception &e) {
-      std::fprintf(stderr, "shaderlab-ls: FXC check failed: %s\n", e.what());
+      std::fprintf(stderr, "shaderlab-ls: HLSL check failed: %s\n", e.what());
     }
     lock.lock();
   }
