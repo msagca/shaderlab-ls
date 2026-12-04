@@ -909,6 +909,105 @@ def main():
     passes = shader["children"][2]["children"] if len(names) >= 3 else []
     check(any(p["name"] == 'Pass "ForwardLit"' for p in passes), "pass names in outline")
 
+    print("document symbols")
+    def find_symbol(symbols, name):
+        for symbol in symbols:
+            if symbol["name"] == name:
+                return symbol
+            found = find_symbol(symbol.get("children", []), name)
+            if found:
+                return found
+        return None
+    program = find_symbol(shader.get("children", []), "HLSLPROGRAM") or {}
+    vert = find_symbol(program.get("children", []), "vert") or {}
+    check(vert.get("shaderlab", {}).get("stage") == "vertex", "a pass's vertex function is its entry point: " + str(vert.get("shaderlab")))
+    with tempfile.TemporaryDirectory() as temp:
+        folder = pathlib.Path(temp)
+        (folder / "Layout.cginc").write_text("\n".join([
+            "#ifndef LAYOUT_INCLUDED",
+            "#define LAYOUT_INCLUDED",
+            "static const int GROUP_SIZE = 64;",
+            '#include "Segment.cginc"',
+            "#endif",
+            "",
+        ]), encoding="utf-8", newline="\n")
+        segment_text = "\n".join([
+            "struct Segment",
+            "{",
+            "    int Start;",
+            "    int Count;",
+            "    int Cursor;",
+            "    int End()",
+            "    {",
+            "        return Start + Count;",
+            "    }",
+            "    inline static float3 Get(int index) { return index; }",
+            "};",
+            "#define SCALE(a, b) ((a) * \\",
+            "    (b)) // scales two values",
+            "",
+        ])
+        (folder / "Segment.cginc").write_text(segment_text, encoding="utf-8", newline="\n")
+        example = folder / "Example.compute"
+        example.write_text("\n".join([
+            "#pragma kernel Main",
+            "#pragma kernel Wide SIZE=32",
+            "#pragma kernel Wide SIZE=32 FAST",
+            "#pragma kernel Split SIZE=8",
+            "#pragma kernel Split SIZE=16",
+            '#include "Layout.cginc"',
+            "#define HALF (GROUP_SIZE / 2)",
+            "",
+            "[numthreads(GROUP_SIZE, 1, 1)]",
+            "void Main(uint3 groupId : SV_GroupID, uint threadIndex : SV_GroupIndex)",
+            "{",
+            "}",
+            "[numthreads(SIZE, HALF, 1)] void Wide() {}",
+            "[numthreads(SIZE, 1, 1)] void Split() {}",
+            "float Helper(float x) { return x; }",
+            "",
+        ]), encoding="utf-8", newline="\n")
+        example_uri = open_doc(client, example)
+        outline = client.request("textDocument/documentSymbol", {"textDocument": {"uri": example_uri}})
+        main = find_symbol(outline, "Main") or {}
+        facts = main.get("shaderlab", {})
+        check(facts.get("stage") == "kernel" and facts.get("attributes") == "[numthreads(GROUP_SIZE, 1, 1)]" and
+              facts.get("numthreads") == "GROUP_SIZE, 1, 1" and facts.get("numthreadsResolved") == [64, 1, 1],
+              "a kernel's stage and thread group size, resolved through an include: " + str(facts))
+        check(main.get("range", {}).get("start") == {"line": 8, "character": 0} and main.get("range", {}).get("end") == {"line": 11, "character": 1}
+              and main.get("selectionRange", {}).get("start") == {"line": 9, "character": 5},
+              "a function's range runs from its attribute to its closing brace: " + str(main.get("range")))
+        wide = (find_symbol(outline, "Wide") or {}).get("shaderlab", {})
+        check(wide.get("numthreadsResolved") == [32, 32, 1], "through the kernel's own defines and a #define: " + str(wide))
+        split = (find_symbol(outline, "Split") or {}).get("shaderlab", {})
+        check(split.get("stage") == "kernel" and "numthreadsResolved" not in split, "and not when its pragmas disagree: " + str(split))
+        helper = find_symbol(outline, "Helper") or {}
+        check("shaderlab" not in helper, "a helper function is no entry point")
+        half = find_symbol(outline, "HALF") or {}
+        check(half.get("kind") == 14 and half.get("detail") == "#define HALF (GROUP_SIZE / 2)", "a #define is a constant: " + str(half))
+        client.notify("textDocument/didClose", {"textDocument": {"uri": example_uri}})
+
+        segment_uri = open_doc(client, folder / "Segment.cginc")
+        outline = client.request("textDocument/documentSymbol", {"textDocument": {"uri": segment_uri}})
+        check([s["name"] for s in outline] == ["Segment", "SCALE"], "members are not top-level symbols: " + str([s["name"] for s in outline]))
+        segment = find_symbol(outline, "Segment") or {}
+        members = [(c["name"], c["kind"], c.get("detail")) for c in segment.get("children", [])]
+        check(members == [("Start", 8, "int Start"), ("Count", 8, "int Count"), ("Cursor", 8, "int Cursor"), ("End", 6, "int End()"),
+                          ("Get", 6, "inline static float3 Get(int index)")], "a struct's fields and methods are its children: " + str(members))
+        check(segment.get("range", {}).get("start") == {"line": 0, "character": 0} and segment.get("range", {}).get("end") == {"line": 10, "character": 2},
+              "a struct's range runs through its closing '};': " + str(segment.get("range")))
+        end = find_symbol(outline, "End") or {}
+        check(end.get("range", {}).get("end") == {"line": 8, "character": 5}, "a method's range ends at its closing brace")
+        scale = find_symbol(outline, "SCALE") or {}
+        check(scale.get("detail") == "#define SCALE(a, b) ((a) * (b))" and scale.get("range", {}).get("end", {}).get("line") == 12,
+              "a #define on two lines is joined, without its comment: " + str(scale))
+        client.notify("textDocument/didClose", {"textDocument": {"uri": segment_uri}})
+
+        run = subprocess.run([exe, "--symbols", str(example)], capture_output=True)
+        printed = json.loads(run.stdout) if run.returncode == 0 else []
+        check(((find_symbol(printed, "Main") or {}).get("shaderlab") or {}).get("numthreadsResolved") == [64, 1, 1],
+              "--symbols prints the same symbols: " + run.stderr.decode(errors="replace"))
+
     print("members")
     members_source = "\n".join([
         "struct Light { float3 direction; half4 color; };",

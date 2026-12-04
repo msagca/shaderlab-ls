@@ -12,6 +12,7 @@
 #include <format/formatter.hpp>
 #include <iostream>
 #include <iterator>
+#include <lsp/features.hpp>
 #include <lsp/server.hpp>
 #include <lsp/transport.hpp>
 #include <string>
@@ -24,6 +25,7 @@ void printUsage() {
     "  shaderlab-ls [--stdio]\n"
     "  shaderlab-ls --check <file> [check options]\n"
     "  shaderlab-ls --format <file|-> [format options]\n"
+    "  shaderlab-ls --symbols <file> [--editor <path>]\n"
     "  shaderlab-ls --version | --help\n"
     "\n"
     "Modes:\n"
@@ -32,6 +34,9 @@ void printUsage() {
     "                            or .hlsl file; exit 1 on errors.\n"
     "  --format <file|->         Print the formatted file (- reads stdin);\n"
     "                            exit 1 if it can't be formatted.\n"
+    "  --symbols <file>          Print the file's document symbols as\n"
+    "                            JSON, as textDocument/documentSymbol\n"
+    "                            answers them.\n"
     "\n"
     "Check options:\n"
     "  --editor <path>           Unity editor to take includes from.\n"
@@ -133,6 +138,23 @@ int check(const std::string &file, const std::string &editor, const std::string 
   }
   return errors > 0 ? 1 : 0;
 }
+// A batch client such as a documentation build gets the symbols without an LSP session. Positions are in UTF-16
+// code units, as a client that negotiates nothing gets them from the server.
+int symbols(const std::string &file, const std::string &editor) {
+  std::filesystem::path path(std::u8string(file.begin(), file.end()));
+  auto text = sls::readFile(path);
+  if (!text) {
+    std::fprintf(stderr, "Cannot read %s\n", file.c_str());
+    return 2;
+  }
+  auto analysis = sls::analyze(std::filesystem::absolute(path), std::move(*text));
+  sls::FeatureContext context;
+  context.editorOverride = std::filesystem::path(std::u8string(editor.begin(), editor.end()));
+  binaryStdout();
+  std::string json = sls::documentSymbols(*analysis, context).dump(2) + "\n";
+  std::fwrite(json.data(), 1, json.size(), stdout);
+  return 0;
+}
 } // namespace
 int main(int argc, char **argv) {
 #ifndef _WIN32
@@ -140,6 +162,7 @@ int main(int argc, char **argv) {
   std::signal(SIGPIPE, SIG_IGN);
 #endif
   std::string checkFile;
+  std::string symbolsFile;
   std::string formatPath;
   std::string editor;
   std::string assumeFilename;
@@ -157,6 +180,8 @@ int main(int argc, char **argv) {
     }
     if (std::strcmp(argv[i], "--check") == 0 && i + 1 < argc) {
       checkFile = argv[++i];
+    } else if (std::strcmp(argv[i], "--symbols") == 0 && i + 1 < argc) {
+      symbolsFile = argv[++i];
     } else if (std::strcmp(argv[i], "--editor") == 0 && i + 1 < argc) {
       editor = argv[++i];
     } else if (std::strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
@@ -179,6 +204,8 @@ int main(int argc, char **argv) {
     return formatFile(formatPath, assumeFilename, clangFormat);
   if (!checkFile.empty())
     return check(checkFile, editor, dxc, compiler);
+  if (!symbolsFile.empty())
+    return symbols(symbolsFile, editor);
   sls::Transport transport;
   sls::Server server(transport);
   return server.run();

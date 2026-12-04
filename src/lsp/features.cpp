@@ -7,6 +7,8 @@
 #include <hlsl/lexer.hpp>
 #include <hlsl/scopes.hpp>
 #include <lsp/features.hpp>
+#include <map>
+#include <numeric>
 #include <set>
 #include <shaderlab/lexer.hpp>
 #include <shaderlab/reference.hpp>
@@ -38,6 +40,7 @@ namespace {
     kSymNamespace = 3,
     kSymPackage = 4,
     kSymClass = 5,
+    kSymMethod = 6,
     kSymProperty = 7,
     kSymField = 8,
     kSymFunction = 12,
@@ -1210,14 +1213,257 @@ namespace {
     }
     return kSymVariable;
   }
-  json declSymbols(const Analysis &a, const HlslScan &scan, const FeatureContext &context) {
-    json children = json::array();
-    for (const HlslDecl &decl : scan.decls) {
-      if (decl.kind == DeclKind::Field || decl.kind == DeclKind::Macro)
+  // The functions a stage pragma names as entry points, with the pragmas naming each, that the code of `unit` may
+  // declare: the pragmas of the programs that see that code. In a .shader, a function in an HLSLINCLUDE block is the
+  // entry point of each pass whose block names it, and the pragmas of a block are its own.
+  std::map<std::string, std::vector<const HlslPragma *>, std::less<>> entryPragmas(const Analysis &a, size_t unit) {
+    static constexpr std::string_view kStages[] = {"vertex", "fragment", "geometry", "hull", "domain", "kernel", "surface"};
+    std::map<std::string, std::vector<const HlslPragma *>, std::less<>> result;
+    for (size_t p = 0; p < a.units.size(); ++p) {
+      if (a.kind == DocumentKind::ShaderLab) {
+        std::vector<size_t> visible = a.visibleUnits(p);
+        if (!a.isProgram(p) || std::find(visible.begin(), visible.end(), unit) == visible.end())
+          continue;
+      } else if (p != unit) {
         continue;
-      children.push_back(symbol(a, decl.name, decl.detail, symbolKindFor(decl.kind), decl.nameSpan, decl.nameSpan, json::array(), context));
+      }
+      for (const HlslPragma &pragma : a.units[p].scan.pragmas) {
+        if (!pragma.args.empty() && std::find(std::begin(kStages), std::end(kStages), pragma.name) != std::end(kStages))
+          result[pragma.args[0].text].push_back(&pragma);
+      }
     }
-    return children;
+    return result;
+  }
+  size_t findWord(std::string_view text, std::string_view word, size_t from = 0) {
+    for (size_t at = text.find(word, from); at != std::string_view::npos; at = text.find(word, at + 1)) {
+      bool before = at == 0 || !isIdentChar(text[at - 1]);
+      bool after = at + word.size() == text.size() || !isIdentChar(text[at + word.size()]);
+      if (before && after)
+        return at;
+    }
+    return std::string_view::npos;
+  }
+  // The text of `list` split at its commas outside parentheses, each part trimmed.
+  std::vector<std::string> splitArguments(std::string_view list) {
+    std::vector<std::string> parts;
+    int depth = 0;
+    size_t start = 0;
+    for (size_t i = 0; i <= list.size(); ++i) {
+      if (i == list.size() || (list[i] == ',' && depth == 0)) {
+        parts.emplace_back(trim(list.substr(start, i - start)));
+        start = i + 1;
+      } else if (list[i] == '(') {
+        ++depth;
+      } else if (list[i] == ')') {
+        --depth;
+      }
+    }
+    return parts;
+  }
+  // The arguments of the attribute `name` among a function's attributes, as written: "8, 8, 1" for numthreads in
+  // [numthreads(8, 8, 1)]. Attribute names are not case sensitive.
+  std::optional<std::string> attributeArguments(std::string_view attributes, std::string_view name) {
+    std::string lower = toLower(attributes);
+    for (size_t at = findWord(lower, name); at != std::string_view::npos; at = findWord(lower, name, at + 1)) {
+      size_t open = at + name.size();
+      while (open < attributes.size() && attributes[open] == ' ')
+        ++open;
+      if (open >= attributes.size() || attributes[open] != '(')
+        continue;
+      int depth = 0;
+      for (size_t i = open; i < attributes.size(); ++i) {
+        if (attributes[i] == '(')
+          ++depth;
+        else if (attributes[i] == ')' && --depth == 0)
+          return std::string(trim(attributes.substr(open + 1, i - open - 1)));
+      }
+    }
+    return std::nullopt;
+  }
+  // What `decl` defines `name` as, if it is a constant whose value can be worked out: an object-like #define, or a
+  // static const with an initializer.
+  std::optional<std::string> constantText(const HlslDecl &decl, std::string_view name) {
+    if (decl.name != name)
+      return std::nullopt;
+    std::string_view detail = decl.detail;
+    if (decl.kind == DeclKind::Macro) {
+      size_t at = findWord(detail, name);
+      if (at == std::string_view::npos || detail.ends_with(" ..."))
+        return std::nullopt;
+      std::string_view rest = detail.substr(at + name.size());
+      if (rest.starts_with('('))
+        return std::nullopt; // function-like
+      rest = trim(rest);
+      return rest.empty() ? std::nullopt : std::optional(std::string(rest));
+    }
+    if (decl.kind != DeclKind::Variable)
+      return std::nullopt;
+    size_t at = findWord(detail, name);
+    if (at == std::string_view::npos)
+      return std::nullopt;
+    std::string_view head = detail.substr(0, at);
+    if (findWord(head, "static") == std::string_view::npos || findWord(head, "const") == std::string_view::npos)
+      return std::nullopt;
+    std::string_view rest = trim(detail.substr(at + name.size()));
+    if (!rest.starts_with('='))
+      return std::nullopt;
+    std::vector<std::string> values = splitArguments(rest.substr(1));
+    return values.empty() || values[0].empty() ? std::nullopt : std::optional(values[0]);
+  }
+  // Works out integer constants as the compiler would see them: through the #defines and static consts of the code,
+  // of the files it includes and, for a kernel, the macros its #pragma kernel defines. Include files are only read
+  // when the code itself doesn't settle a name, as a thread group size from a shared header needs.
+  class ConstantResolver {
+  public:
+    ConstantResolver(const Analysis &a, size_t unit, const FeatureContext &context)
+      : a_(a), units_(a.visibleUnits(unit)), context_(context) {}
+    std::optional<long long> evaluate(std::string_view expression, const HlslPragma *kernel) {
+      return value(expression, kernel, 0);
+    }
+  private:
+    std::optional<long long> value(std::string_view expression, const HlslPragma *kernel, int depth) {
+      if (depth > 16)
+        return std::nullopt;
+      MacroState state;
+      for (size_t i = 0; i < expression.size();) {
+        if (!isIdentChar(expression[i])) {
+          ++i;
+          continue;
+        }
+        size_t begin = i;
+        while (i < expression.size() && isIdentChar(expression[i]))
+          ++i;
+        std::string name(expression.substr(begin, i - begin));
+        if (!isIdentStart(name[0]) || name == "defined" || state.defined.contains(name))
+          continue;
+        auto text = definition(name, kernel);
+        state.defined[name] = text ? value(*text, kernel, depth + 1) : std::nullopt;
+      }
+      return evaluateExpression(expression, state);
+    }
+    std::optional<std::string> definition(std::string_view name, const HlslPragma *kernel) {
+      // #pragma kernel Main SIZE=64 FAST: Unity defines these for that kernel's compile.
+      if (kernel) {
+        for (size_t i = 1; i < kernel->args.size(); ++i) {
+          std::string_view arg = kernel->args[i].text;
+          size_t equals = arg.find('=');
+          if (arg.substr(0, equals) == name)
+            return equals == std::string_view::npos ? "1" : std::string(arg.substr(equals + 1));
+        }
+      }
+      // A declaration the variant analyzed leaves out comes after the ones it keeps.
+      for (bool active : {true, false}) {
+        for (size_t u : units_) {
+          for (const HlslDecl &decl : a_.units[u].scan.decls) {
+            if (decl.active == active) {
+              if (auto text = constantText(decl, name))
+                return text;
+            }
+          }
+        }
+      }
+      if (!files_)
+        files_ = includedFiles(a_, units_, context_);
+      for (const auto &file : *files_) {
+        for (const HlslDecl &decl : file->scan.decls) {
+          if (auto text = constantText(decl, name))
+            return text;
+        }
+      }
+      return std::nullopt;
+    }
+    const Analysis &a_;
+    std::vector<size_t> units_;
+    const FeatureContext &context_;
+    std::optional<std::vector<std::shared_ptr<const CachedFile>>> files_;
+  };
+  // What documentSymbol says of a function beyond the protocol's fields, under "shaderlab": the stage it is the entry
+  // point of, its attributes as written and its thread group size, as written and worked out.
+  json functionFacts(const HlslDecl &decl, const std::vector<const HlslPragma *> *pragmas, ConstantResolver &resolver) {
+    json facts = json::object();
+    if (pragmas)
+      facts["stage"] = pragmas->front()->name;
+    if (!decl.attributes.empty())
+      facts["attributes"] = decl.attributes;
+    auto numthreads = attributeArguments(decl.attributes, "numthreads");
+    if (!numthreads)
+      return facts;
+    facts["numthreads"] = *numthreads;
+    std::vector<std::string> sizes = splitArguments(*numthreads);
+    if (sizes.size() != 3)
+      return facts;
+    // A kernel named by several pragmas, one per set of keywords it is compiled with, has one size if they agree.
+    std::vector<const HlslPragma *> kernels;
+    for (const HlslPragma *pragma : pragmas ? *pragmas : std::vector<const HlslPragma *>{}) {
+      if (pragma->name == "kernel")
+        kernels.push_back(pragma);
+    }
+    if (kernels.empty())
+      kernels.push_back(nullptr);
+    std::optional<json> resolved;
+    for (const HlslPragma *kernel : kernels) {
+      json values = json::array();
+      for (const std::string &size : sizes) {
+        auto value = resolver.evaluate(size, kernel);
+        if (!value)
+          return facts;
+        values.push_back(*value);
+      }
+      if (resolved && *resolved != values)
+        return facts;
+      resolved = std::move(values);
+    }
+    facts["numthreadsResolved"] = *resolved;
+    return facts;
+  }
+  // The declarations of a unit as symbols, a struct's fields and methods and a cbuffer's variables as its children.
+  json declSymbols(const Analysis &a, size_t unit, const FeatureContext &context) {
+    const std::vector<HlslDecl> &decls = a.units[unit].scan.decls;
+    // A declaration's container is the struct or cbuffer whose span holds it. Outer ones come first.
+    std::vector<size_t> order(decls.size());
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](size_t x, size_t y) {
+      return decls[x].span.begin != decls[y].span.begin ? decls[x].span.begin < decls[y].span.begin : decls[x].span.end > decls[y].span.end;
+    });
+    std::vector<std::optional<size_t>> parent(decls.size());
+    std::vector<std::vector<size_t>> children(decls.size());
+    std::vector<size_t> roots;
+    std::vector<size_t> open;
+    for (size_t i : order) {
+      while (!open.empty() && decls[open.back()].span.end < decls[i].span.end)
+        open.pop_back();
+      if (!open.empty()) {
+        parent[i] = open.back();
+        children[open.back()].push_back(i);
+      } else if (decls[i].kind != DeclKind::Field) { // a field of a struct with no name to put it under
+        roots.push_back(i);
+      }
+      if (decls[i].kind == DeclKind::Struct || decls[i].kind == DeclKind::CBuffer)
+        open.push_back(i);
+    }
+    auto entries = entryPragmas(a, unit);
+    ConstantResolver resolver(a, unit, context);
+    auto build = [&](auto &self, size_t i) -> json {
+      const HlslDecl &decl = decls[i];
+      json list = json::array();
+      for (size_t child : children[i])
+        list.push_back(self(self, child));
+      int kind = symbolKindFor(decl.kind);
+      if (decl.kind == DeclKind::Function && parent[i] && decls[*parent[i]].kind == DeclKind::Struct)
+        kind = kSymMethod;
+      json result = symbol(a, decl.name, decl.detail, kind, decl.span, decl.nameSpan, std::move(list), context);
+      if (decl.kind == DeclKind::Function && !parent[i]) {
+        auto entry = entries.find(decl.name);
+        json facts = functionFacts(decl, entry == entries.end() ? nullptr : &entry->second, resolver);
+        if (!facts.empty())
+          result["shaderlab"] = std::move(facts);
+      }
+      return result;
+    };
+    json result = json::array();
+    for (size_t root : roots)
+      result.push_back(build(build, root));
+    return result;
   }
   // ---- references and rename ---------------------------------------------------
   // An identifier in code. `item` numbers the top-level declarations of a unit — a function with its parameters and
@@ -1909,7 +2155,7 @@ json workspaceSymbols(const std::string &query, const Workspace &workspace, cons
 json documentSymbols(const Analysis &a, const FeatureContext &context) {
   json result = json::array();
   if (a.kind != DocumentKind::ShaderLab)
-    return declSymbols(a, a.units[0].scan, context);
+    return a.units.empty() ? json::array() : declSymbols(a, 0, context);
   const ShaderFile &shader = a.shader;
   auto blockSymbols = [&](int subShader, int pass) {
     json list = json::array();
@@ -1918,7 +2164,7 @@ json documentSymbols(const Analysis &a, const FeatureContext &context) {
       if (block.subShader != subShader || block.pass != pass)
         continue;
       Span range{block.keyword.begin, block.endKeyword.empty() ? block.content.end : block.endKeyword.end};
-      list.push_back(symbol(a, blockKeyword(block.kind), "", kSymPackage, range, block.keyword, declSymbols(a, a.units[i].scan, context), context));
+      list.push_back(symbol(a, blockKeyword(block.kind), "", kSymPackage, range, block.keyword, declSymbols(a, i, context), context));
     }
     return list;
   };

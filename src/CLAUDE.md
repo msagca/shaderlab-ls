@@ -35,7 +35,7 @@ Never mix them up.
 | `index/` | `Index`, the background workspace index (declarations, includes, includers), cached to disk between sessions. |
 | `format/` | `formatShaderLab` lays out ShaderLab itself and hands code blocks to clang-format (`style.cpp` runs it and resolves the style). `diff.cpp` turns a result into minimal edits. |
 | `lsp/` | Transport, server, `Workspace`, and the features. See `lsp/CLAUDE.md`. |
-| `main.cpp` | Command line: `--stdio`, `--check`, `--format`, `--version`, `--help`. |
+| `main.cpp` | Command line: `--stdio`, `--check`, `--format`, `--symbols`, `--version`, `--help`. |
 
 ## Where to add things
 

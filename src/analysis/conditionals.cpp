@@ -381,6 +381,9 @@ namespace {
     bool certain; // this branch is compiled for certain
   };
 } // namespace
+std::optional<long long> evaluateExpression(std::string_view expression, const MacroState &state) {
+  return Expression(expression, state).evaluate();
+}
 std::vector<Span> inactiveRegions(std::string_view text, Span range, MacroState &state) {
   std::vector<Span> regions;
   std::vector<Frame> frames;

@@ -6,6 +6,7 @@
 shaderlab-ls [--stdio]
 shaderlab-ls --check <file> [check options]
 shaderlab-ls --format <file|-> [format options]
+shaderlab-ls --symbols <file> [--editor <path>]
 shaderlab-ls --version | --help
 ```
 
@@ -16,6 +17,7 @@ Modes:
 | `--stdio` | Run the language server over stdio (the default). |
 | `--check <file>` | Print diagnostics for a `.shader`, `.compute` or `.hlsl` file; exit 1 on errors. |
 | `--format <file\|->` | Print the formatted file (`-` reads stdin); exit 1 if it can't be formatted. |
+| `--symbols <file>` | Print the file's [document symbols](#document-symbols) as JSON, as `textDocument/documentSymbol` answers them, with positions in UTF-16 code units. `--editor` picks the Unity editor its includes come from. |
 
 Check options:
 
@@ -31,6 +33,29 @@ Format options:
 | --- | --- |
 | `--assume-filename <path>` | Where stdin's text lives, which picks the `.clang-format` that applies. |
 | `--clang-format <exe>` | The clang-format to format with. |
+
+## Document symbols
+
+`textDocument/documentSymbol` gives a `.shader` file's Shader, Properties, SubShaders, Passes and code blocks, and in
+the code its functions, structs, cbuffers, global variables and `#define`s. A struct's fields and methods, and a
+cbuffer's variables, are its children. Each symbol's `range` is its whole declaration, from its attributes through its
+closing brace, `};` or the end of its `#define`; `selectionRange` is its name.
+
+A function at file scope may also carry a `shaderlab` object, which the protocol leaves room for and clients that
+don't know it ignore:
+
+| Property | Meaning |
+| --- | --- |
+| `stage` | The stage it is the entry point of, when a `#pragma vertex`, `fragment`, `geometry`, `hull`, `domain`, `kernel` or `surface` names it: in a `.shader`, the pragma of a block that sees the function. |
+| `attributes` | Its attributes as written, such as `[numthreads(GROUP_SIZE, 1, 1)]`. |
+| `numthreads` | The arguments of its `numthreads` attribute as written: `GROUP_SIZE, 1, 1`. |
+| `numthreadsResolved` | Those arguments worked out, `[64, 1, 1]`, through the `#define`s and `static const`s of the file and the files it includes, and the macros its `#pragma kernel` lines define. Missing when a name can't be worked out, or when the kernel's pragmas give different sizes. |
+
+```json
+{"name": "Main", "kind": 12, "detail": "void Main(uint3 groupId : SV_GroupID)",
+ "shaderlab": {"stage": "kernel", "attributes": "[numthreads(GROUP_SIZE, 1, 1)]",
+               "numthreads": "GROUP_SIZE, 1, 1", "numthreadsResolved": [64, 1, 1]}}
+```
 
 ## Settings
 

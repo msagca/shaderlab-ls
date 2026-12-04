@@ -25,6 +25,9 @@ struct MacroState {
 // #define and #undef of the code it compiles, and returns the code a false condition leaves out: from the line after
 // the directive that turns it off to the start of the one that turns it back on.
 std::vector<Span> inactiveRegions(std::string_view text, Span range, MacroState &state);
+// The value of a #if expression with what `state` knows: nothing when it depends on what is not known, or can't be
+// parsed. A function-like macro's call is not expanded.
+std::optional<long long> evaluateExpression(std::string_view expression, const MacroState &state);
 // A condition code is compiled under: `condition` is a #if expression (#ifdef X is "defined(X)"), and `holds` whether
 // it is true there or false, as the conditions of the branches before an #else are.
 struct Guard {

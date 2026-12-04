@@ -24,7 +24,7 @@ end, and each calls helpers in the anonymous namespace above it:
 | hover | `hover` | `shaderLabHover`, `hlslHover`, `declMarkdown`, `localMarkdown` |
 | definition | `definition` | `findLocalDecl`, `findExternalDecl`, `bestDecl` (picks a declaration by its `#if` guards), `memberDecl`, `localDecl` |
 | signature help | `signatureHelp` | `signature` |
-| symbols | `documentSymbols`, `workspaceSymbols` | `declSymbols`, `fuzzyMatch` |
+| symbols | `documentSymbols`, `workspaceSymbols` | `declSymbols` (nests members by span), `entryPragmas`, `functionFacts` and `ConstantResolver` (entry points, numthreads), `fuzzyMatch` |
 | references, highlights | `references`, `documentHighlights` | `symbolUses`, `propertyUses`, `crossFileUses`, `reachesWorkspace` |
 | rename | `prepareRename`, `rename` | `renamable`, `renameEdits`, `nameInUse`, `textureCompanions` |
 

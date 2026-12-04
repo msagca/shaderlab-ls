@@ -207,15 +207,61 @@ namespace {
               ++k;
             decl.zeroParams = k < whole.end && src_[k] == ')';
           }
-          std::string text = collapse(src_.substr(whole.begin, whole.end - whole.begin));
+          decl.span = whole;
+          size_t code = whole.end;
+          std::string text = collapse(defineText(src_.substr(whole.begin, whole.end - whole.begin), code));
           if (text.size() > 200)
             text = text.substr(0, 200) + " ...";
           decl.detail = std::move(text);
-          decl.doc = docComment(hash, std::string_view::npos);
+          decl.doc = docComment(hash, whole.begin + code);
           out_.decls.push_back(std::move(decl));
         }
       }
       return lineEnd;
+    }
+    // A #define as one line: its continued lines joined and its comments left out. `code` is set to where the
+    // comment that ends it starts, relative to the directive, or to its end.
+    static std::string defineText(std::string_view directive, size_t &code) {
+      std::string text;
+      code = directive.size();
+      for (size_t i = 0; i < directive.size(); ++i) {
+        char c = directive[i];
+        if (c == '\\') {
+          size_t next = i + 1;
+          while (next < directive.size() && directive[next] == '\r')
+            ++next;
+          if (next < directive.size() && directive[next] == '\n') {
+            text.push_back(' ');
+            i = next;
+            continue;
+          }
+        }
+        if (c == '"' || c == '\'') {
+          // A string's '//' is no comment.
+          size_t close = i + 1;
+          while (close < directive.size() && directive[close] != c && directive[close] != '\n')
+            close += directive[close] == '\\' ? 2 : 1;
+          close = std::min(close + 1, directive.size());
+          text.append(directive.substr(i, close - i));
+          i = close - 1;
+          continue;
+        }
+        if (c == '/' && i + 1 < directive.size() && directive[i + 1] == '/') {
+          // Lines are joined before comments are read, so a '\' at its end continues the comment, not the macro.
+          code = i;
+          break;
+        }
+        if (c == '/' && i + 1 < directive.size() && directive[i + 1] == '*') {
+          size_t close = directive.find("*/", i + 2);
+          text.push_back(' ');
+          if (close == std::string_view::npos)
+            break;
+          i = close + 1;
+          continue;
+        }
+        text.push_back(c);
+      }
+      return text;
     }
     // An #if expression that is 0, as in #if 0 // old code.
     static bool isZero(std::string_view expression) {
@@ -230,11 +276,19 @@ namespace {
       CBuffer,
       Function,
       Initializer };
+    // A block that is open: what it is, the struct, cbuffer or function it is the body of, and that one's declaration,
+    // whose span ends where the block does.
+    struct Open {
+      Frame kind = Frame::Other;
+      std::string name;
+      std::optional<size_t> decl;
+    };
     struct State {
       std::vector<const T *> statement;
       std::vector<const T *> member;
-      std::vector<std::pair<Frame, std::string>> frames;
+      std::vector<Open> frames;
       std::string macroCBuffer;
+      std::optional<size_t> macroCBufferDecl; // CBUFFER_START(Name)'s declaration, which CBUFFER_END ends
       // A struct at file scope, from its opening brace until the ';' after its closing one: the names before that
       // ';' are variables of it, as in struct S { ... } gS;, or with typedef, names for it.
       struct TopStruct {
@@ -242,6 +296,8 @@ namespace {
         bool isTypedef = false;
         size_t firstDecl = 0; // where its fields start in the declarations
         bool closed = false;
+        size_t begin = 0; // where its statement starts: at typedef or struct
+        std::optional<size_t> decl; // a named one's declaration
       };
       std::optional<TopStruct> topStruct;
     };
@@ -276,7 +332,7 @@ namespace {
     }
     void walk() {
       State state;
-      auto &[statement, member, frames, macroCBuffer, topStruct] = state;
+      auto &[statement, member, frames, macroCBuffer, macroCBufferDecl, topStruct] = state;
       std::vector<Conditional> open;
       size_t next = 0;
       for (size_t k = 0; k < tokens_.size(); ++k) {
@@ -286,55 +342,72 @@ namespace {
         if (depth == 0 && token.kind == TK::Ident && token.text == "CBUFFER_START" && k + 3 < tokens_.size() &&
             isPunct(tokens_[k + 1], '(') && tokens_[k + 2].kind == TK::Ident && isPunct(tokens_[k + 3], ')')) {
           const T &name = tokens_[k + 2];
-          addDecl(DeclKind::CBuffer, name, "cbuffer " + std::string(name.text), "", token.span.begin);
+          macroCBufferDecl = addDecl(DeclKind::CBuffer, name, "cbuffer " + std::string(name.text), "", token.span.begin);
+          if (macroCBufferDecl)
+            out_.decls[*macroCBufferDecl].span.end = tokens_[k + 3].span.end;
           macroCBuffer = std::string(name.text);
           statement.clear();
           k += 3;
           continue;
         }
         if (depth == 0 && token.kind == TK::Ident && token.text == "CBUFFER_END") {
+          if (macroCBufferDecl)
+            out_.decls[*macroCBufferDecl].span.end = token.span.end;
+          macroCBufferDecl.reset();
           macroCBuffer.clear();
           statement.clear();
           continue;
         }
         if (isPunct(token, '{')) {
-          Frame frame = Frame::Other;
-          std::string name;
+          Open open;
+          size_t mark = out_.decls.size();
           if (depth == 0) {
             bool isTypedef = !statement.empty() && statement[0]->kind == TK::Ident && statement[0]->text == "typedef";
-            frame = classifyBlock(statement, token, name);
-            if (frame == Frame::Struct)
-              topStruct = State::TopStruct{name, isTypedef, out_.decls.size()};
-            else
+            open.kind = classifyBlock(statement, token, open.name);
+            if (open.kind == Frame::Struct) {
+              size_t begin = statement.empty() ? token.span.begin : statement[0]->span.begin;
+              topStruct = State::TopStruct{open.name, isTypedef, out_.decls.size(), false, begin, std::nullopt};
+            } else {
               topStruct.reset(); // a struct whose ';' never came
-            if (frame != Frame::Initializer)
+            }
+            if (open.kind != Frame::Initializer)
               statement.clear();
-          } else if (depth == 1 && frames.back().first == Frame::Struct &&
-                     addMethod(member, token.span.begin, frames.back().second)) {
-            frame = Frame::Function;
+          } else if (depth == 1 && frames.back().kind == Frame::Struct &&
+                     addMethod(member, token.span.begin, frames.back().name)) {
+            open.kind = Frame::Function;
           }
-          frames.emplace_back(frame, name);
+          if (out_.decls.size() > mark && open.kind != Frame::Other && open.kind != Frame::Initializer)
+            open.decl = mark;
+          if (topStruct && open.kind == Frame::Struct && depth == 0)
+            topStruct->decl = open.decl;
+          frames.push_back(std::move(open));
           member.clear();
           continue;
         }
         if (isPunct(token, '}')) {
           if (frames.empty())
             continue;
-          Frame frame = frames.back().first;
+          Open closed = std::move(frames.back());
           frames.pop_back();
-          if (frames.empty() && frame != Frame::Initializer)
+          if (closed.decl)
+            out_.decls[*closed.decl].span.end = token.span.end;
+          if (frames.empty() && closed.kind != Frame::Initializer)
             statement.clear();
-          if (frames.empty() && frame == Frame::Struct && topStruct)
+          if (frames.empty() && closed.kind == Frame::Struct && topStruct)
             topStruct->closed = true;
           member.clear();
           continue;
         }
         if (depth == 0) {
           if (isPunct(token, ';')) {
+            size_t mark = out_.decls.size();
             if (topStruct && topStruct->closed)
-              finishStruct(statement, *topStruct, macroCBuffer);
+              finishStruct(statement, *topStruct, macroCBuffer, token.span.end);
             else
               finishVariable(statement, macroCBuffer);
+            // A variable's declaration takes in its ';'.
+            for (size_t i = mark; i < out_.decls.size(); ++i)
+              out_.decls[i].span.end = token.span.end;
             topStruct.reset();
             statement.clear();
           } else {
@@ -348,12 +421,15 @@ namespace {
           }
           continue;
         }
-        if (depth == 1 && (frames.back().first == Frame::Struct || frames.back().first == Frame::CBuffer)) {
+        if (depth == 1 && (frames.back().kind == Frame::Struct || frames.back().kind == Frame::CBuffer)) {
           if (isPunct(token, ';')) {
-            DeclKind kind = frames.back().first == Frame::Struct ? DeclKind::Field : DeclKind::Variable;
+            DeclKind kind = frames.back().kind == Frame::Struct ? DeclKind::Field : DeclKind::Variable;
+            size_t mark = out_.decls.size();
             // A method declared here and defined outside, float Get();, is no field.
-            if (kind == DeclKind::Variable || member.empty() || !addMethod(member, member.back()->span.end, frames.back().second))
-              addVariables(member, kind, frames.back().second);
+            if (kind == DeclKind::Variable || member.empty() || !addMethod(member, member.back()->span.end, frames.back().name))
+              addVariables(member, kind, frames.back().name);
+            for (size_t i = mark; i < out_.decls.size(); ++i)
+              out_.decls[i].span.end = token.span.end;
             member.clear();
           } else {
             // As at file scope: UNITY_FOG_COORDS(1) and the like need no semicolon.
@@ -365,8 +441,9 @@ namespace {
       }
     }
     // The ';' after a struct's closing brace: what is between them names variables of the struct, or with typedef,
-    // the struct itself, whose fields then belong to that name if the struct had none of its own.
-    void finishStruct(const std::vector<const T *> &statement, const State::TopStruct &top, const std::string &container) {
+    // the struct itself, whose fields then belong to that name if the struct had none of its own. `end` is after the
+    // ';', where the struct's declaration ends when no variable of it follows.
+    void finishStruct(const std::vector<const T *> &statement, const State::TopStruct &top, const std::string &container, size_t end) {
       std::vector<const T *> names;
       bool stopped = false;
       for (const T *token : statement) {
@@ -377,15 +454,22 @@ namespace {
         else if (!stopped && token->kind == TK::Ident)
           names.push_back(token);
       }
-      if (names.empty())
+      if (names.empty()) {
+        if (top.decl)
+          out_.decls[*top.decl].span.end = end;
         return;
+      }
       if (!top.isTypedef) {
         for (const T *name : names)
           addDecl(DeclKind::Variable, *name, "struct " + top.name + " " + std::string(name->text), container, name->span.begin);
         return;
       }
-      for (const T *name : names)
-        addDecl(DeclKind::Struct, *name, "typedef struct " + std::string(name->text), "", name->span.begin);
+      for (const T *name : names) {
+        // The name of an anonymous struct is declared by all of it; one for a named struct only names it again.
+        auto decl = addDecl(DeclKind::Struct, *name, "typedef struct " + std::string(name->text), "", name->span.begin);
+        if (decl && top.name.empty())
+          out_.decls[*decl].span.begin = top.begin;
+      }
       if (top.name.empty()) {
         for (size_t i = top.firstDecl; i < out_.decls.size(); ++i) {
           if (out_.decls[i].kind == DeclKind::Field && out_.decls[i].container.empty())
@@ -415,11 +499,19 @@ namespace {
           if (i < start + 2 || member[i - 1]->kind != TK::Ident)
             return false;
           std::string detail = collapse(src_.substr(member[start]->span.begin, end - member[start]->span.begin));
-          addDecl(DeclKind::Function, *member[i - 1], detail, structName, member[start]->span.begin);
+          auto decl = addDecl(DeclKind::Function, *member[i - 1], detail, structName, member[0]->span.begin, end);
+          if (decl)
+            out_.decls[*decl].attributes = attributes(member, start);
           return true;
         }
       }
       return false;
+    }
+    // The [attributes] before a function's header, which starts at tokens[start].
+    std::string attributes(const std::vector<const T *> &tokens, size_t start) const {
+      if (start == 0 || start > tokens.size())
+        return "";
+      return collapse(src_.substr(tokens[0]->span.begin, tokens[start - 1]->span.end - tokens[0]->span.begin));
     }
     // NAME(...) and nothing more: no declaration goes on after that with another identifier.
     static bool isMacroCall(const std::vector<const T *> &statement) {
@@ -464,7 +556,9 @@ namespace {
           if (i >= start + 2 && statement[i - 1]->kind == TK::Ident) {
             const T &nameToken = *statement[i - 1];
             std::string detail = collapse(src_.substr(statement[start]->span.begin, brace.span.begin - statement[start]->span.begin));
-            addDecl(DeclKind::Function, nameToken, detail, "", statement[0]->span.begin);
+            auto decl = addDecl(DeclKind::Function, nameToken, detail, "", statement[0]->span.begin, brace.span.begin);
+            if (decl)
+              out_.decls[*decl].attributes = attributes(statement, start);
             name = std::string(nameToken.text);
             return Frame::Function;
           }
@@ -553,20 +647,23 @@ namespace {
       if (candidate && identCount >= 2)
         addDecl(kind, *candidate, detail, container, statement.front()->span.begin, declEnd);
     }
-    // `begin` is where the declaration starts, and `end` where it ends if a comment after it on the same line should
-    // count too.
-    void addDecl(DeclKind kind, const T &name, std::string detail, std::string container, size_t begin, size_t end = std::string_view::npos) {
+    // `begin` is where the declaration starts, and `end` where its header ends if a comment after it on the same line
+    // should count too. The declaration's span runs from `begin` to `end`, or to its name, for the caller to extend to
+    // the end of its body. Returns where the declaration is, unless it was declared already.
+    std::optional<size_t> addDecl(DeclKind kind, const T &name, std::string detail, std::string container, size_t begin, size_t end = std::string_view::npos) {
       // A statement an #else picks up again can finish a second time.
       if (!declared_.insert(name.span.begin).second)
-        return;
+        return std::nullopt;
       HlslDecl decl;
       decl.kind = kind;
       decl.name = std::string(name.text);
       decl.nameSpan = name.span;
+      decl.span = {std::min(begin, name.span.begin), std::max(name.span.end, end == std::string_view::npos ? 0 : end)};
       decl.detail = std::move(detail);
       decl.container = std::move(container);
       decl.doc = docComment(begin, end);
       out_.decls.push_back(std::move(decl));
+      return out_.decls.size() - 1;
     }
     // ---- documentation comments ---------------------------------------------
     // The comment that documents a declaration: the // lines or the /* */ block directly above the line it starts on,
