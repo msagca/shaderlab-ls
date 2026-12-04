@@ -68,10 +68,14 @@ namespace {
         compiler_ = choose(false);
         if (!compiler_)
           return {};
-        std::string source = "#line 1 \"" + docName_ + "\"\n" + rewriteForFxc(a_.text, nullptr, &zeroParamMacros_);
-        CompileResult result = compiler_->preprocess(source, docName_, a_.path.parent_path(), baseDefines(25), opener_);
-        for (const CompilerMessage &message : result.messages)
-          map(message, result, 0, nullptr);
+        if (options_.compileIncludeFiles) {
+          compileIncludeFile();
+        } else {
+          std::string source = "#line 1 \"" + docName_ + "\"\n" + rewriteForFxc(a_.text, nullptr, &zeroParamMacros_);
+          CompileResult result = compiler_->preprocess(source, docName_, a_.path.parent_path(), baseDefines(25), opener_);
+          for (const CompilerMessage &message : result.messages)
+            map(message, result, 0, nullptr);
+        }
       } else {
         for (size_t unit = 0; unit < a_.units.size(); ++unit) {
           if (cancelled_())
@@ -137,6 +141,30 @@ namespace {
         for (const HlslInclude &include : file->scan.includes)
           queue.emplace_back(include.path, resolved->parent_path());
       }
+    }
+    // An include file has no entry point of its own, so a compute kernel that does nothing stands in for one. The
+    // compilers check every function, called or not, so this finds the file's syntax and type errors without knowing
+    // which stage its code is for. A .cginc is written for CGPROGRAM code and gets the files Unity includes there.
+    void compileIncludeFile() {
+      std::string source;
+      if (toLower(utf8(a_.path.extension())) == ".cginc") {
+        if (project_->builtinIncludes().empty()) {
+          add({0, 0}, Severity::Information,
+            "Unity editor not found, so the files CGPROGRAM includes automatically (HLSLSupport.cginc, "
+            "UnityShaderVariables.cginc, UnityShaderUtilities.cginc) are unavailable. Set --editor.");
+        } else {
+          for (std::string_view name : kCgImplicitIncludes)
+            source += "#include \"" + std::string(name) + "\"\n";
+        }
+      }
+      source += "#line 1 \"" + docName_ + "\"\n" + rewriteForFxc(a_.text, nullptr, &zeroParamMacros_) + "\n";
+      source += "#line 1 \"shaderlab-ls-stub.hlsl\"\n[numthreads(1, 1, 1)] void shaderlab_ls_stub() {}\n";
+      std::vector<ShaderDefine> defines = baseDefines(50);
+      if (compiler_->name() == "dxc")
+        defines.push_back({"UNITY_COMPILER_DXC", "1"});
+      CompileResult result = compiler_->compile(source, "shaderlab-ls-preamble.hlsl", a_.path.parent_path(), defines, "shaderlab_ls_stub", compiler_->profile("cs", 50), opener_);
+      for (const CompilerMessage &message : result.messages)
+        map(message, result, 0, nullptr);
     }
     std::vector<ShaderDefine> baseDefines(int target) const {
       std::vector<ShaderDefine> defines{{"SHADER_API_D3D11", "1"}, {"SHADER_API_DESKTOP", "1"}, {"SHADER_TARGET", std::to_string(target)}};

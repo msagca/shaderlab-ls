@@ -15,7 +15,7 @@ Modes:
 | option | effect |
 | --- | --- |
 | `--stdio` | Run the language server over stdio (the default). |
-| `--check <file>` | Print diagnostics for a `.shader`, `.compute` or `.hlsl` file, one per line as `file:line:column: severity: message [source code]`; exit 1 on errors. |
+| `--check <file>` | Print diagnostics for a `.shader`, `.compute`, `.hlsl` or `.cginc` file, one per line as `file:line:column: severity: message [source code]`; exit 1 on errors. An include file is compiled on its own, so a name it takes from the files that include it is reported as undeclared. A `.cginc` gets the files Unity includes in CGPROGRAM code. |
 | `--format <file\|->` | Print the formatted file (`-` reads stdin); exit 1 if it can't be formatted. |
 | `--symbols <file>` | Print the file's [document symbols](#document-symbols) as JSON, as `textDocument/documentSymbol` answers them, with positions in UTF-16 code units. `--editor` picks the Unity editor its includes come from. |
 

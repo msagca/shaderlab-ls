@@ -30,8 +30,9 @@ void printUsage() {
     "\n"
     "Modes:\n"
     "  --stdio                   Run the language server over stdio.\n"
-    "  --check <file>            Print diagnostics for a .shader, .compute\n"
-    "                            or .hlsl file; exit 1 on errors.\n"
+    "  --check <file>            Print diagnostics for a .shader, .compute,\n"
+    "                            .hlsl or .cginc file; exit 1 on errors.\n"
+    "                            An include file is compiled on its own.\n"
     "  --format <file|->         Print the formatted file (- reads stdin);\n"
     "                            exit 1 if it can't be formatted.\n"
     "  --symbols <file>          Print the file's document symbols as\n"
@@ -140,6 +141,9 @@ int check(const std::string &file, const std::string &editor, const std::string 
   options.editorOverride = std::filesystem::path(std::u8string(editor.begin(), editor.end()));
   options.dxcLibrary = std::filesystem::path(std::u8string(dxc.begin(), dxc.end()));
   options.compiler = compilerChoice(compiler);
+  // The editor only preprocesses an include file, whose code may use what its includers declare. Here the file is
+  // all there is to check, so it is compiled as it stands.
+  options.compileIncludeFiles = true;
   std::vector<sls::Diagnostic> diagnostics = analysis->diagnostics;
   if (sls::canCompileHlsl(analysis->path, options)) {
     auto compiled = sls::checkHlsl(*analysis, options, [] { return false; });
