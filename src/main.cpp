@@ -101,6 +101,24 @@ const char *severityName(sls::Severity severity) {
   }
   return "";
 }
+// A message of several lines, such as FXC's list of candidate functions, is printed on one, so that every line of
+// --check's output is a whole `file:line:col: severity: message [code]` diagnostic.
+std::string oneLine(std::string_view message) {
+  std::string out;
+  for (size_t start = 0; start <= message.size();) {
+    size_t end = message.find('\n', start);
+    if (end == std::string_view::npos)
+      end = message.size();
+    std::string_view part = sls::trim(message.substr(start, end - start));
+    start = end + 1;
+    if (part.empty())
+      continue;
+    if (!out.empty())
+      out += out.back() == ':' ? " " : "; ";
+    out += part;
+  }
+  return out;
+}
 sls::CompilerChoice compilerChoice(std::string_view name) {
   if (name == "fxc")
     return sls::CompilerChoice::Fxc;
@@ -132,7 +150,7 @@ int check(const std::string &file, const std::string &editor, const std::string 
   int errors = 0;
   for (const sls::Diagnostic &diagnostic : diagnostics) {
     sls::Position position = analysis->lines.toPosition(analysis->text, diagnostic.span.begin, sls::Encoding::Utf8);
-    std::printf("%s:%d:%d: %s: %s [%s%s%s]\n", file.c_str(), position.line + 1, position.character + 1, severityName(diagnostic.severity), diagnostic.message.c_str(), diagnostic.source.c_str(), diagnostic.code.empty() ? "" : " ", diagnostic.code.c_str());
+    std::printf("%s:%d:%d: %s: %s [%s%s%s]\n", file.c_str(), position.line + 1, position.character + 1, severityName(diagnostic.severity), oneLine(diagnostic.message).c_str(), diagnostic.source.c_str(), diagnostic.code.empty() ? "" : " ", diagnostic.code.c_str());
     if (diagnostic.severity == sls::Severity::Error)
       ++errors;
   }

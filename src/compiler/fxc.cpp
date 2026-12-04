@@ -168,6 +168,23 @@ CompileResult Fxc::preprocess(const std::string &, const std::string &, const fs
 std::string Fxc::profile(std::string_view stage, int model) const {
   return std::string(stage) + (model >= 50 ? "_5_0" : "_4_0");
 }
+namespace {
+  // Adds a line to a message unless the message has it already: FXC says the same thing again for each place a
+  // function is inlined, all at the function's own location.
+  void appendLine(CompilerMessage &message, std::string_view line) {
+    std::string_view text = message.text;
+    for (size_t start = 0; start <= text.size();) {
+      size_t end = text.find('\n', start);
+      if (end == std::string_view::npos)
+        end = text.size();
+      if (text.substr(start, end - start) == line)
+        return;
+      start = end + 1;
+    }
+    message.text += '\n';
+    message.text += line;
+  }
+} // namespace
 // Lines look like:
 //   C:/path/file.shader(40,34-48): error X3004: undeclared identifier 'foo'
 //   file.hlsl(1,9): warning X3568: 'vertex' : unknown pragma ignored
@@ -212,7 +229,7 @@ std::vector<CompilerMessage> parseFxcMessages(std::string_view output) {
     } else if (!(line.rfind("error ", 0) == 0 || line.rfind("warning ", 0) == 0)) {
       // Continuation of the previous message (for example candidate lists).
       if (!messages.empty() && line.find("compilation failed") == std::string_view::npos) {
-        messages.back().text += "\n" + std::string(trim(line));
+        appendLine(messages.back(), trim(line));
       }
       continue;
     }
@@ -230,7 +247,7 @@ std::vector<CompilerMessage> parseFxcMessages(std::string_view output) {
       CompilerMessage &previous = messages.back();
       if (previous.file == message.file && previous.line == message.line && previous.column == message.column &&
           previous.code == message.code && previous.warning == message.warning && !message.code.empty()) {
-        previous.text += "\n" + message.text;
+        appendLine(previous, message.text);
         continue;
       }
     }
