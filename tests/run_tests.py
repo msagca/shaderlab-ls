@@ -105,6 +105,19 @@ def find_dxc():
     return None
 
 
+def find_editor():
+    """A Unity editor folder for --editor: $SHADERLAB_LS_TEST_EDITOR, else the newest installed with Unity Hub on
+    Windows. None when there is none, and the checks that need Unity's include files are skipped."""
+    if os.environ.get("SHADERLAB_LS_TEST_EDITOR"):
+        return os.environ["SHADERLAB_LS_TEST_EDITOR"]
+    if sys.platform == "win32":
+        hub = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files"), "Unity", "Hub", "Editor")
+        editors = sorted(hub.glob("*/Editor/Data/Resources/CGIncludes/UnityShaderUtilities.cginc"))
+        if editors:
+            return str(editors[-1].parents[3])
+    return None
+
+
 def diags(client, uri, timeout=15):
     """The diagnostics of the last pass: the compiler's where there is one, the syntax ones where there is not."""
     return client.diagnostics(uri, 2 if compiler else 1, timeout=timeout)
@@ -1728,6 +1741,28 @@ def main():
     server.proc.stdin.close()
     code = server.proc.wait(timeout=10)
     check(code == 1, f"a corrupt Content-Length ends the session cleanly at the end of its input, not in a crash: {code}")
+
+    print("--check")
+    with tempfile.TemporaryDirectory() as temp:
+        folder = pathlib.Path(temp)
+        editor = find_editor()
+        # Unity includes HLSLSupport.cginc, UnityShaderVariables.cginc and UnityShaderUtilities.cginc in CGPROGRAM
+        # code, so UnityObjectToClipPos needs no #include there.
+        (folder / "Probe.shader").write_text("\n".join([
+            'Shader "Probe" { SubShader { Pass {',
+            "CGPROGRAM",
+            "#pragma vertex Vert",
+            "#pragma fragment Frag",
+            "float4 Vert(float4 v : POSITION) : SV_POSITION { return UnityObjectToClipPos(v); }",
+            "fixed4 Frag() : SV_Target { return unity_ObjectToWorld[0]; }",
+            "ENDCG",
+            "} } }",
+        ]) + "\n", encoding="utf-8", newline="\n")
+        if compiler and editor:
+            run = subprocess.run([exe, "--check", str(folder / "Probe.shader"), "--editor", editor], capture_output=True)
+            check(run.returncode == 0 and not run.stdout, "CGPROGRAM code sees UnityShaderUtilities.cginc: " + run.stdout.decode(errors="replace"))
+        else:
+            skip("CGPROGRAM code sees UnityShaderUtilities.cginc", "no HLSL compiler or Unity editor")
 
     print("edits")
     client.notify("textDocument/didChange", {

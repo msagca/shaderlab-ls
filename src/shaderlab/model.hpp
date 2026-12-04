@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <common/text.hpp>
 #include <optional>
 #include <string>
@@ -17,6 +18,8 @@ inline bool isProgramBlock(BlockKind kind) {
 inline bool isCgBlock(BlockKind kind) {
   return kind == BlockKind::CgProgram || kind == BlockKind::CgInclude;
 }
+// The files Unity includes at the start of CGPROGRAM and CGINCLUDE code, in this order. HLSLPROGRAM code gets none.
+inline constexpr std::array<std::string_view, 3> kCgImplicitIncludes{"HLSLSupport.cginc", "UnityShaderVariables.cginc", "UnityShaderUtilities.cginc"};
 const char *blockKeyword(BlockKind kind);
 struct CodeBlock {
   BlockKind kind = BlockKind::HlslProgram;
