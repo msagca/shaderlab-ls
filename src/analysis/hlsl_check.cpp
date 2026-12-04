@@ -121,8 +121,8 @@ namespace {
         for (const HlslInclude &include : unit.scan.includes)
           queue.emplace_back(include.path, a_.path.parent_path());
       }
-      queue.emplace_back("HLSLSupport.cginc", a_.path.parent_path());
-      queue.emplace_back("UnityShaderVariables.cginc", a_.path.parent_path());
+      for (std::string_view name : kCgImplicitIncludes)
+        queue.emplace_back(std::string(name), a_.path.parent_path());
       std::set<std::string> visited;
       while (!queue.empty() && visited.size() < 800) {
         auto [name, dir] = queue.back();
@@ -222,9 +222,11 @@ namespace {
         if (project_->builtinIncludes().empty()) {
           add(anchorFor(unit), Severity::Information,
             "Unity editor not found, so the files CGPROGRAM includes automatically (HLSLSupport.cginc, "
-            "UnityShaderVariables.cginc) are unavailable. Set initializationOptions.unityEditorPath.");
+            "UnityShaderVariables.cginc, UnityShaderUtilities.cginc) are unavailable. Set "
+            "initializationOptions.unityEditorPath.");
         } else {
-          source += "#include \"HLSLSupport.cginc\"\n#include \"UnityShaderVariables.cginc\"\n";
+          for (std::string_view name : kCgImplicitIncludes)
+            source += "#include \"" + std::string(name) + "\"\n";
         }
       }
       for (const std::string &keyword : dynamicKeywords)

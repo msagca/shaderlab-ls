@@ -580,8 +580,8 @@ std::vector<std::shared_ptr<const CachedFile>> followIncludes(const Analysis &a,
   if (a.kind == DocumentKind::ShaderLab) {
     for (size_t unit : units) {
       if (a.units[unit].block >= 0 && isCgBlock(a.shader.blocks[a.units[unit].block].kind)) {
-        queue.emplace_back("HLSLSupport.cginc", a.path.parent_path());
-        queue.emplace_back("UnityShaderVariables.cginc", a.path.parent_path());
+        for (std::string_view name : kCgImplicitIncludes)
+          queue.emplace_back(std::string(name), a.path.parent_path());
         break;
       }
     }
