@@ -1798,6 +1798,35 @@ def main():
         else:
             skip("--check prints each diagnostic on one line")
 
+        # An include file has no entry point, but its syntax and types are still checked.
+        broken = "float Broken(float x)\n{\n    return x +;\n}\n"
+        for name in ("Broken.hlsl", "Broken.cginc"):
+            (folder / name).write_text(broken, encoding="utf-8", newline="\n")
+        (folder / "Fine.hlsl").write_text("float4 Twice(float4 v) { return v * 2; }\n"
+                                          "float4 Edge(float2 uv) { clip(uv.x); return ddx(uv.x); }\n", encoding="utf-8", newline="\n")
+        if compiler:
+            for name in ("Broken.hlsl", "Broken.cginc"):
+                run = subprocess.run([exe, "--check", str(folder / name)], capture_output=True)
+                out = run.stdout.decode(errors="replace")
+                check(run.returncode == 1 and f"{name}:3:" in out and ": error: " in out, f"--check finds a syntax error in {name}: " + out)
+            run = subprocess.run([exe, "--check", str(folder / "Fine.hlsl")], capture_output=True)
+            check(run.returncode == 0 and not run.stdout,
+                  "--check passes an include file whose functions use fragment intrinsics nothing calls: " + run.stdout.decode(errors="replace"))
+            # The editor only preprocesses one: its code may use what its includers declare.
+            broken_uri = uri_for(folder / "Broken.hlsl")
+            client.notify("textDocument/didOpen", {"textDocument": {"uri": broken_uri, "languageId": "hlsl", "version": 1, "text": broken}})
+            d = client.diagnostics(broken_uri, 2)
+            check(not any(x.get("source") == compiler for x in d), "the editor does not compile an include file: " + str(d))
+            client.notify("textDocument/didClose", {"textDocument": {"uri": broken_uri}})
+        else:
+            skip("--check compiles an include file")
+        if compiler and editor:
+            (folder / "Clip.cginc").write_text("float4 Clip(float4 v) { return UnityObjectToClipPos(v); }\n", encoding="utf-8", newline="\n")
+            run = subprocess.run([exe, "--check", str(folder / "Clip.cginc"), "--editor", editor], capture_output=True)
+            check(run.returncode == 0 and not run.stdout, "a .cginc sees what CGPROGRAM code does: " + run.stdout.decode(errors="replace"))
+        else:
+            skip("a .cginc sees what CGPROGRAM code does", "no HLSL compiler or Unity editor")
+
     print("edits")
     client.notify("textDocument/didChange", {
         "textDocument": {"uri": valid_uri, "version": 2},

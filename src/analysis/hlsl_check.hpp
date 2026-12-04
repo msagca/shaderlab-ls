@@ -19,6 +19,9 @@ struct CheckOptions {
   std::vector<std::string> keywords; // shader keywords to treat as enabled
   std::vector<std::string> variant; // the document's own choice of keywords, before `keywords`
   std::vector<ShaderDefine> defines; // extra macros for every compile
+  // Compile an include file (.hlsl, .cginc) on its own, with a stub entry point, which reports names it takes from
+  // its includers as undeclared. Otherwise an include file is only preprocessed.
+  bool compileIncludeFiles = false;
 };
 // The compilers there are for `file`: FXC where it exists, and the first DXC that loads from options.dxcLibrary,
 // the project's Unity editor and the system's library path.
