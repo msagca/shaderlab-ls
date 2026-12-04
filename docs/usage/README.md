@@ -42,7 +42,8 @@ cbuffer's variables, are its children. Each symbol's `range` is its whole declar
 closing brace, `};` or the end of its `#define`; `selectionRange` is its name.
 
 A function at file scope may also carry a `shaderlab` object, which the protocol leaves room for and clients that
-don't know it ignore:
+don't know it ignore. An entry point whose function an included file defines gets a symbol of its own, on its
+`#pragma` line since a symbol can't point into another file, with the function's signature as `detail`.
 
 | Property | Meaning |
 | --- | --- |
@@ -50,6 +51,8 @@ don't know it ignore:
 | `attributes` | Its attributes as written, such as `[numthreads(GROUP_SIZE, 1, 1)]`. |
 | `numthreads` | The arguments of its `numthreads` attribute as written: `GROUP_SIZE, 1, 1`. |
 | `numthreadsResolved` | Those arguments worked out, `[64, 1, 1]`, through the `#define`s and `static const`s of the file and the files it includes, and the macros its `#pragma kernel` lines define. Missing when a name can't be worked out, or when the kernel's pragmas give different sizes. |
+| `definedIn` | For an entry point an included file defines: that file, as the document's `#include` names it, or else by its path from the document's folder. |
+| `definedAt` | The line of the function's name in that file, counted from 0 as LSP positions are. |
 
 ```json
 {"name": "Main", "kind": 12, "detail": "void Main(uint3 groupId : SV_GroupID)",

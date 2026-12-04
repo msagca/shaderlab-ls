@@ -1320,6 +1320,12 @@ namespace {
     std::optional<long long> evaluate(std::string_view expression, const HlslPragma *kernel) {
       return value(expression, kernel, 0);
     }
+    // The files the code includes, read the first time they are needed.
+    const std::vector<std::shared_ptr<const CachedFile>> &files() {
+      if (!files_)
+        files_ = includedFiles(a_, units_, context_);
+      return *files_;
+    }
   private:
     std::optional<long long> value(std::string_view expression, const HlslPragma *kernel, int depth) {
       if (depth > 16)
@@ -1362,9 +1368,7 @@ namespace {
           }
         }
       }
-      if (!files_)
-        files_ = includedFiles(a_, units_, context_);
-      for (const auto &file : *files_) {
+      for (const auto &file : files()) {
         for (const HlslDecl &decl : file->scan.decls) {
           if (auto text = constantText(decl, name))
             return text;
@@ -1416,7 +1420,71 @@ namespace {
     facts["numthreadsResolved"] = *resolved;
     return facts;
   }
-  // The declarations of a unit as symbols, a struct's fields and methods and a cbuffer's variables as its children.
+  // How the document names `file`: as its own #include does, or else by its path from the document's folder.
+  std::string includePath(const Analysis &a, size_t unit, const fs::path &file, const FeatureContext &context) {
+    auto project = UnityProject::forFile(a.path, context.editorOverride);
+    std::string key = pathKey(file);
+    for (size_t v : a.visibleUnits(unit)) {
+      for (const HlslInclude &include : a.units[v].scan.includes) {
+        auto resolved = project->resolveInclude(include.path, a.path.parent_path());
+        if (resolved && pathKey(*resolved) == key)
+          return include.path;
+      }
+    }
+    fs::path relative = file.lexically_relative(a.path.parent_path());
+    std::u8string text = (relative.empty() ? file : relative).generic_u8string();
+    return std::string(text.begin(), text.end());
+  }
+  // The entry points the stage pragmas of `unit` name whose functions an included file defines, as symbols. A
+  // DocumentSymbol can't point into another file, so each stands on its pragma and says where its function is, and its
+  // thread group size is worked out with what this document defines. A function found nowhere gets no symbol: there
+  // is no signature to show.
+  std::vector<std::pair<size_t, json>> includedEntrySymbols(const Analysis &a, size_t unit, const std::map<std::string, std::vector<const HlslPragma *>, std::less<>> &entries,
+    ConstantResolver &resolver, const FeatureContext &context) {
+    std::vector<std::pair<size_t, json>> result;
+    const Span range = a.units[unit].range;
+    std::vector<size_t> visible = a.visibleUnits(unit);
+    for (const auto &[name, pragmas] : entries) {
+      auto own = std::find_if(pragmas.begin(), pragmas.end(), [&](const HlslPragma *pragma) {
+        return pragma->span.begin >= range.begin && pragma->span.end <= range.end;
+      });
+      if (own == pragmas.end())
+        continue;
+      bool local = std::any_of(visible.begin(), visible.end(), [&](size_t v) {
+        const std::vector<HlslDecl> &decls = a.units[v].scan.decls;
+        return std::any_of(decls.begin(), decls.end(), [&](const HlslDecl &decl) {
+          return decl.kind == DeclKind::Function && decl.container.empty() && decl.name == name;
+        });
+      });
+      if (local)
+        continue;
+      const CachedFile *where = nullptr;
+      const HlslDecl *function = nullptr;
+      for (const auto &file : resolver.files()) {
+        for (const HlslDecl &decl : file->scan.decls) {
+          if (decl.kind == DeclKind::Function && decl.container.empty() && decl.name == name) {
+            where = file.get();
+            function = &decl;
+            break;
+          }
+        }
+        if (function)
+          break;
+      }
+      if (!function)
+        continue;
+      const HlslPragma &pragma = **own;
+      json symbolJson = symbol(a, name, function->detail, kSymFunction, pragma.span, pragma.args[0].span, json::array(), context);
+      json facts = functionFacts(*function, &pragmas, resolver);
+      facts["definedIn"] = includePath(a, unit, where->path, context);
+      facts["definedAt"] = where->lines.toPosition(where->text, function->nameSpan.begin, context.encoding).line;
+      symbolJson["shaderlab"] = std::move(facts);
+      result.emplace_back(pragma.span.begin, std::move(symbolJson));
+    }
+    return result;
+  }
+  // The declarations of a unit as symbols, a struct's fields and methods and a cbuffer's variables as its children,
+  // and the entry points its pragmas name in included files, in the order they come in.
   json declSymbols(const Analysis &a, size_t unit, const FeatureContext &context) {
     const std::vector<HlslDecl> &decls = a.units[unit].scan.decls;
     // A declaration's container is the struct or cbuffer whose span holds it. Outer ones come first.
@@ -1460,9 +1528,13 @@ namespace {
       }
       return result;
     };
-    json result = json::array();
+    std::vector<std::pair<size_t, json>> placed = includedEntrySymbols(a, unit, entries, resolver, context);
     for (size_t root : roots)
-      result.push_back(build(build, root));
+      placed.emplace_back(decls[root].span.begin, build(build, root));
+    std::stable_sort(placed.begin(), placed.end(), [](const auto &x, const auto &y) { return x.first < y.first; });
+    json result = json::array();
+    for (auto &[at, symbolJson] : placed)
+      result.push_back(std::move(symbolJson));
     return result;
   }
   // ---- references and rename ---------------------------------------------------

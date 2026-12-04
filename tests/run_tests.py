@@ -1003,6 +1003,57 @@ def main():
               "a #define on two lines is joined, without its comment: " + str(scale))
         client.notify("textDocument/didClose", {"textDocument": {"uri": segment_uri}})
 
+        # Kernels whose bodies an include file holds, guarded by a macro the program defines before including it again.
+        (folder / "Schema.cginc").write_text("static const int MAX_GROUP = 1024;\n", encoding="utf-8", newline="\n")
+        (folder / "FilterCore.cginc").write_text("\n".join([
+            "#if !defined(FILTER_HELPERS)",
+            "#define FILTER_HELPERS",
+            "#define CULL_GROUP 64",
+            "#endif",
+            "#if defined(FILTER_KERNELS)",
+            "[numthreads(CULL_GROUP, 1, 1)]",
+            "void Cull(uint3 id : SV_DispatchThreadID) { }",
+            "",
+            "[numthreads(MAX_GROUP, 1, 1)]",
+            "void Main(uint3 groupId : SV_GroupID) { }",
+            "#endif",
+            "",
+        ]), encoding="utf-8", newline="\n")
+        (folder / "lib").mkdir()
+        (folder / "lib" / "Deep.cginc").write_text("[numthreads(4, 4, 1)] void Deep() { }\n", encoding="utf-8", newline="\n")
+        (folder / "Wrapper.cginc").write_text('#include "lib/Deep.cginc"\n', encoding="utf-8", newline="\n")
+        filter_compute = folder / "FilterA.compute"
+        filter_compute.write_text("\n".join([
+            '#include "Schema.cginc"',
+            '#include "FilterCore.cginc"',
+            "#pragma kernel Cull",
+            "#pragma kernel Main",
+            "#pragma kernel Main FAST",
+            "#pragma kernel Deep",
+            "#pragma kernel Missing",
+            "#define FILTER_KERNELS",
+            '#include "FilterCore.cginc"',
+            '#include "Wrapper.cginc"',
+            "",
+        ]), encoding="utf-8", newline="\n")
+        filter_uri = open_doc(client, filter_compute)
+        outline = client.request("textDocument/documentSymbol", {"textDocument": {"uri": filter_uri}})
+        names = [s["name"] for s in outline]
+        check(names == ["Cull", "Main", "Deep", "FILTER_KERNELS"], "an entry point an include file defines is a symbol, once, in pragma order: " + str(names))
+        cull = find_symbol(outline, "Cull") or {}
+        facts = cull.get("shaderlab", {})
+        check(cull.get("kind") == 12 and cull.get("detail") == "void Cull(uint3 id : SV_DispatchThreadID)" and
+              facts.get("stage") == "kernel" and facts.get("definedIn") == "FilterCore.cginc" and facts.get("definedAt") == 6 and
+              facts.get("numthreadsResolved") == [64, 1, 1], "with its signature, stage and where it is defined: " + str(cull))
+        check(cull.get("range", {}).get("start") == {"line": 2, "character": 0} and
+              cull.get("selectionRange", {}).get("start") == {"line": 2, "character": 15}, "and its ranges on its pragma: " + str(cull.get("selectionRange")))
+        main = (find_symbol(outline, "Main") or {}).get("shaderlab", {})
+        check(main.get("numthreadsResolved") == [1024, 1, 1] and main.get("definedAt") == 9,
+              "a size from another include is worked out in the program's context: " + str(main))
+        deep = (find_symbol(outline, "Deep") or {}).get("shaderlab", {})
+        check(deep.get("definedIn") == "lib/Deep.cginc", "a file the program includes through another is named by its path: " + str(deep))
+        client.notify("textDocument/didClose", {"textDocument": {"uri": filter_uri}})
+
         run = subprocess.run([exe, "--symbols", str(example)], capture_output=True)
         printed = json.loads(run.stdout) if run.returncode == 0 else []
         check(((find_symbol(printed, "Main") or {}).get("shaderlab") or {}).get("numthreadsResolved") == [64, 1, 1],
