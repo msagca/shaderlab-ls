@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -1763,6 +1764,39 @@ def main():
             check(run.returncode == 0 and not run.stdout, "CGPROGRAM code sees UnityShaderUtilities.cginc: " + run.stdout.decode(errors="replace"))
         else:
             skip("CGPROGRAM code sees UnityShaderUtilities.cginc", "no HLSL compiler or Unity editor")
+
+        def kernel(name, body):
+            (folder / name).write_text("\n".join([
+                "#pragma kernel Main",
+                "RWStructuredBuffer<float> _Out;",
+                "float Nothing(float x)",
+                "{",
+                "    [loop] for (uint i = 0; i < 1; i++) { x += _Out[i]; }",
+                "    return x;",
+                "}",
+                "[numthreads(64, 1, 1)]",
+                "void Main(uint3 id : SV_DispatchThreadID)",
+                "{",
+                "    _Out[id.x] = " + body + ";",
+                "}",
+            ]) + "\n", encoding="utf-8", newline="\n")
+            run = subprocess.run([exe, "--check", str(folder / name)], capture_output=True)
+            lines = run.stdout.decode(errors="replace").splitlines()
+            located = re.compile(re.escape(str(folder / name)) + r":\d+:\d+: (error|warning|info|hint): .+ \[\w+")
+            return run.returncode, lines, all(located.match(line) for line in lines)
+        if compiler:
+            # FXC lists lerp's candidates on lines of their own.
+            code, lines, each = kernel("Candidates.compute", "lerp(1, 2)")
+            check(code == 1 and lines and each, "--check prints each diagnostic on one line: " + "\n".join(lines))
+            # FXC warns about the loop once for each of the three places Nothing is inlined.
+            code, lines, each = kernel("Inlined.compute", "Nothing(1) + Nothing(2) + Nothing(3)")
+            loop = [line for line in lines if "iteration(s)" in line]
+            check(code == 0 and each and len(loop) <= 1 and (not loop or loop[0].count("iteration(s)") == 1),
+                  "a warning repeated for each inlined call is said once: " + "\n".join(lines))
+            if compiler == "fxc":
+                check(len(loop) == 1, "FXC warns about a [loop] that runs once: " + "\n".join(lines))
+        else:
+            skip("--check prints each diagnostic on one line")
 
     print("edits")
     client.notify("textDocument/didChange", {
