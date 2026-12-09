@@ -31,7 +31,15 @@
       },
       "stages": {
         "vertex": {"SHADER_STAGE_VERTEX": "1"},
-        "fragment": {"SHADER_STAGE_FRAGMENT": "1"}
+        "fragment": {"SHADER_STAGE_FRAGMENT": "1"},
+        "geometry": {},
+        "hull": {},
+        "domain": {}
+      },
+      "stageTargets": {
+        "geometry": {"2.0": {"SHADER_TARGET": "40"}, "2.5": {"SHADER_TARGET": "40"}, "3.0": {"SHADER_TARGET": "40"}, "3.5": {"SHADER_TARGET": "40"}, "4.0": {"SHADER_TARGET": "40"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "45"}, "4.6": {"SHADER_TARGET": "45"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "45"}},
+        "tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}},
+        "geometry+tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}}
       },
       "keywordTargets": {"INSTANCING_ON": "3.5", "PROCEDURAL_INSTANCING_ON": "4.6", "STEREO_INSTANCING_ON": "3.5", "STEREO_MULTIVIEW_ON": "3.5"},
       "settings": {"UNITY_COLORSPACE_GAMMA": "1", "UNITY_ENABLE_DETAIL_NORMALMAP": "1", "UNITY_ENABLE_REFLECTION_BUFFERS": "1", "UNITY_LIGHTMAP_FULL_HDR": "1", "UNITY_LIGHT_PROBE_PROXY_VOLUME": "1", "UNITY_PBS_USE_BRDF1": "1", "UNITY_PLATFORM_SUPPORTS_DEPTH_FETCH": "1", "UNITY_SPECCUBE_BLENDING": "1", "UNITY_SPECCUBE_BOX_PROJECTION": "1", "UNITY_USE_DITHER_MASK_FOR_ALPHABLENDED_SHADOWS": "1"}
@@ -52,9 +60,18 @@
       },
       "stages": {
         "vertex": {"SHADER_STAGE_VERTEX": "1"},
-        "fragment": {"SHADER_STAGE_FRAGMENT": "1"}
+        "fragment": {"SHADER_STAGE_FRAGMENT": "1"},
+        "geometry": {},
+        "hull": {},
+        "domain": {}
+      },
+      "stageTargets": {
+        "geometry": {"2.0": {"SHADER_TARGET": "40"}, "2.5": {"SHADER_TARGET": "40"}, "3.0": {"SHADER_TARGET": "40"}, "3.5": {"SHADER_TARGET": "40"}, "4.0": {"SHADER_TARGET": "40"}, "4.5": {"SHADER_TARGET": "45"}, "4.6": {"SHADER_TARGET": "45"}, "5.0": {"SHADER_TARGET": "45"}},
+        "tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_TARGET": "50"}},
+        "geometry+tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_TARGET": "50"}}
       },
       "keywordTargets": {"INSTANCING_ON": "3.5", "PROCEDURAL_INSTANCING_ON": "4.5", "STEREO_INSTANCING_ON": "3.5", "STEREO_MULTIVIEW_ON": "3.5"},
+      "compute": {"SHADER_API_D3D11": "1", "SHADER_API_DESKTOP": "1", "SHADER_API_DX12": "1", "SHADER_AVAILABLE_CUBEARRAY": "1", "SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_STAGE_COMPUTE": "1"},
       "settings": {"UNITY_COLORSPACE_GAMMA": "1", "UNITY_ENABLE_DETAIL_NORMALMAP": "1", "UNITY_ENABLE_REFLECTION_BUFFERS": "1", "UNITY_LIGHTMAP_FULL_HDR": "1", "UNITY_LIGHT_PROBE_PROXY_VOLUME": "1", "UNITY_PBS_USE_BRDF1": "1", "UNITY_PLATFORM_SUPPORTS_DEPTH_FETCH": "1", "UNITY_SPECCUBE_BLENDING": "1", "UNITY_SPECCUBE_BOX_PROJECTION": "1", "UNITY_USE_DITHER_MASK_FOR_ALPHABLENDED_SHADOWS": "1"}
     },
     "vulkan-windows": {
@@ -73,6 +90,11 @@
       },
       "stages": {
         "vertex": {"SHADER_STAGE_FRAGMENT": "1", "SHADER_STAGE_VERTEX": "1"}
+      },
+      "stageTargets": {
+        "geometry": {"2.0": {"SHADER_TARGET": "40"}, "2.5": {"SHADER_TARGET": "40"}, "3.0": {"SHADER_TARGET": "40"}, "3.5": {"SHADER_TARGET": "40"}, "4.0": {"SHADER_TARGET": "40"}, "4.5": {"SHADER_TARGET": "45"}, "4.6": {"SHADER_TARGET": "45"}, "5.0": {"SHADER_TARGET": "45"}},
+        "tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_TARGET": "50"}},
+        "geometry+tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_TARGET": "50"}}
       },
       "keywordTargets": {"INSTANCING_ON": "3.5", "PROCEDURAL_INSTANCING_ON": "4.5", "STEREO_INSTANCING_ON": "3.5", "STEREO_MULTIVIEW_ON": "3.5"},
       "settings": {"UNITY_COLORSPACE_GAMMA": "1", "UNITY_ENABLE_DETAIL_NORMALMAP": "1", "UNITY_ENABLE_REFLECTION_BUFFERS": "1", "UNITY_LIGHTMAP_FULL_HDR": "1", "UNITY_LIGHT_PROBE_PROXY_VOLUME": "1", "UNITY_PBS_USE_BRDF1": "1", "UNITY_PLATFORM_SUPPORTS_DEPTH_FETCH": "1", "UNITY_SPECCUBE_BLENDING": "1", "UNITY_SPECCUBE_BOX_PROJECTION": "1", "UNITY_USE_DITHER_MASK_FOR_ALPHABLENDED_SHADOWS": "1"}
@@ -94,6 +116,11 @@
       "stages": {
         "vertex": {"SHADER_STAGE_FRAGMENT": "1", "SHADER_STAGE_VERTEX": "1"}
       },
+      "stageTargets": {
+        "geometry": {"2.0": {"SHADER_TARGET": "40"}, "2.5": {"SHADER_TARGET": "40"}, "3.0": {"SHADER_TARGET": "40"}, "3.5": {"SHADER_TARGET": "40"}, "4.0": {"SHADER_TARGET": "40"}, "4.5": {"SHADER_TARGET": "45"}, "4.6": {"SHADER_TARGET": "45"}, "5.0": {"SHADER_TARGET": "45"}},
+        "tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_TARGET": "50"}},
+        "geometry+tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_TARGET": "50"}}
+      },
       "keywordTargets": {"INSTANCING_ON": "3.5", "PROCEDURAL_INSTANCING_ON": "4.5", "STEREO_INSTANCING_ON": "3.5", "STEREO_MULTIVIEW_ON": "3.5"},
       "settings": {"UNITY_COLORSPACE_GAMMA": "1", "UNITY_ENABLE_DETAIL_NORMALMAP": "1", "UNITY_ENABLE_REFLECTION_BUFFERS": "1", "UNITY_LIGHTMAP_FULL_HDR": "1", "UNITY_LIGHT_PROBE_PROXY_VOLUME": "1", "UNITY_PBS_USE_BRDF1": "1", "UNITY_PLATFORM_SUPPORTS_DEPTH_FETCH": "1", "UNITY_SPECCUBE_BLENDING": "1", "UNITY_SPECCUBE_BOX_PROJECTION": "1", "UNITY_USE_DITHER_MASK_FOR_ALPHABLENDED_SHADOWS": "1"}
     },
@@ -113,6 +140,11 @@
       },
       "stages": {
         "vertex": {"SHADER_STAGE_FRAGMENT": "1", "SHADER_STAGE_VERTEX": "1"}
+      },
+      "stageTargets": {
+        "geometry": {"2.0": {"SHADER_TARGET": "40"}, "2.5": {"SHADER_TARGET": "40"}, "3.0": {"SHADER_TARGET": "40"}, "3.5": {"SHADER_TARGET": "40"}, "4.0": {"SHADER_TARGET": "40"}, "4.5": {"SHADER_TARGET": "45"}, "4.6": {"SHADER_TARGET": "45"}, "5.0": {"SHADER_TARGET": "45"}},
+        "tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_TARGET": "50"}},
+        "geometry+tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_TARGET": "50"}}
       },
       "keywordTargets": {"INSTANCING_ON": "3.5", "PROCEDURAL_INSTANCING_ON": "4.5", "STEREO_INSTANCING_ON": "3.5", "STEREO_MULTIVIEW_ON": "3.5"},
       "settings": {"UNITY_COLORSPACE_GAMMA": "1", "UNITY_ENABLE_REFLECTION_BUFFERS": "1", "UNITY_LIGHTMAP_DLDR_ENCODING": "1", "UNITY_NO_CUBEMAP_ARRAY": "1", "UNITY_NO_DXT5nm": "1", "UNITY_NO_RGBM": "1", "UNITY_NO_SCREENSPACE_SHADOWS": "1", "UNITY_PBS_USE_BRDF3": "1", "UNITY_PLATFORM_SUPPORTS_DEPTH_FETCH": "1"}
@@ -134,6 +166,11 @@
       "stages": {
         "vertex": {"SHADER_STAGE_VERTEX": "1"}
       },
+      "stageTargets": {
+        "geometry": {"2.0": {"SHADER_TARGET": "40"}, "2.5": {"SHADER_TARGET": "40"}, "3.0": {"SHADER_TARGET": "40"}, "3.5": {"SHADER_TARGET": "40"}, "4.0": {"SHADER_TARGET": "40"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "45"}, "4.6": {"SHADER_TARGET": "45"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "45"}},
+        "tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}},
+        "geometry+tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}}
+      },
       "keywordTargets": {"INSTANCING_ON": "3.5", "PROCEDURAL_INSTANCING_ON": "4.6", "STEREO_INSTANCING_ON": "3.5", "STEREO_MULTIVIEW_ON": "3.5"},
       "settings": {"UNITY_COLORSPACE_GAMMA": "1", "UNITY_ENABLE_DETAIL_NORMALMAP": "1", "UNITY_ENABLE_REFLECTION_BUFFERS": "1", "UNITY_LIGHTMAP_FULL_HDR": "1", "UNITY_LIGHT_PROBE_PROXY_VOLUME": "1", "UNITY_PBS_USE_BRDF1": "1", "UNITY_PLATFORM_SUPPORTS_DEPTH_FETCH": "1", "UNITY_SPECCUBE_BLENDING": "1", "UNITY_SPECCUBE_BOX_PROJECTION": "1", "UNITY_USE_DITHER_MASK_FOR_ALPHABLENDED_SHADOWS": "1"}
     },
@@ -153,6 +190,11 @@
       },
       "stages": {
         "vertex": {"SHADER_STAGE_VERTEX": "1"}
+      },
+      "stageTargets": {
+        "geometry": {"2.0": {"SHADER_TARGET": "40"}, "2.5": {"SHADER_TARGET": "40"}, "3.0": {"SHADER_TARGET": "40"}, "3.5": {"SHADER_TARGET": "40"}, "4.0": {"SHADER_TARGET": "40"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "45"}, "4.6": {"SHADER_TARGET": "45"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "45"}},
+        "tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}},
+        "geometry+tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}}
       },
       "keywordTargets": {"INSTANCING_ON": "3.5", "PROCEDURAL_INSTANCING_ON": "4.6", "STEREO_INSTANCING_ON": "3.5", "STEREO_MULTIVIEW_ON": "3.5"},
       "settings": {"UNITY_COLORSPACE_GAMMA": "1", "UNITY_ENABLE_DETAIL_NORMALMAP": "1", "UNITY_ENABLE_REFLECTION_BUFFERS": "1", "UNITY_LIGHTMAP_FULL_HDR": "1", "UNITY_LIGHT_PROBE_PROXY_VOLUME": "1", "UNITY_PBS_USE_BRDF1": "1", "UNITY_PLATFORM_SUPPORTS_DEPTH_FETCH": "1", "UNITY_SPECCUBE_BLENDING": "1", "UNITY_SPECCUBE_BOX_PROJECTION": "1", "UNITY_USE_DITHER_MASK_FOR_ALPHABLENDED_SHADOWS": "1"}
@@ -174,6 +216,11 @@
       "stages": {
         "vertex": {"SHADER_STAGE_VERTEX": "1"}
       },
+      "stageTargets": {
+        "geometry": {"2.0": {"SHADER_TARGET": "40"}, "2.5": {"SHADER_TARGET": "40"}, "3.0": {"SHADER_TARGET": "40"}, "3.5": {"SHADER_TARGET": "40"}, "4.0": {"SHADER_TARGET": "40"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "45"}, "4.6": {"SHADER_TARGET": "45"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "45"}},
+        "tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}},
+        "geometry+tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}}
+      },
       "keywordTargets": {"INSTANCING_ON": "3.5", "PROCEDURAL_INSTANCING_ON": "4.6", "STEREO_INSTANCING_ON": "3.5", "STEREO_MULTIVIEW_ON": "3.5"},
       "settings": {"SHADER_API_GLES30": "1", "UNITY_COLORSPACE_GAMMA": "1", "UNITY_ENABLE_REFLECTION_BUFFERS": "1", "UNITY_FRAMEBUFFER_FETCH_AVAILABLE": "1", "UNITY_LIGHTMAP_DLDR_ENCODING": "1", "UNITY_NO_CUBEMAP_ARRAY": "1", "UNITY_NO_DXT5nm": "1", "UNITY_NO_RGBM": "1", "UNITY_NO_SCREENSPACE_SHADOWS": "1", "UNITY_PBS_USE_BRDF3": "1", "UNITY_PLATFORM_SUPPORTS_DEPTH_FETCH": "1"}
     },
@@ -193,6 +240,11 @@
       },
       "stages": {
         "vertex": {"SHADER_STAGE_VERTEX": "1"}
+      },
+      "stageTargets": {
+        "geometry": {"2.0": {"SHADER_TARGET": "40"}, "2.5": {"SHADER_TARGET": "40"}, "3.0": {"SHADER_TARGET": "40"}, "3.5": {"SHADER_TARGET": "40"}, "4.0": {"SHADER_TARGET": "40"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "45"}, "4.6": {"SHADER_TARGET": "45"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "45"}},
+        "tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}},
+        "geometry+tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_AVAILABLE_RANDOMWRITE": "1", "SHADER_TARGET": "50"}}
       },
       "keywordTargets": {"INSTANCING_ON": "3.5", "PROCEDURAL_INSTANCING_ON": "4.6", "STEREO_INSTANCING_ON": "3.5", "STEREO_MULTIVIEW_ON": "3.5"},
       "settings": {"UNITY_COLORSPACE_GAMMA": "1", "UNITY_ENABLE_DETAIL_NORMALMAP": "1", "UNITY_ENABLE_REFLECTION_BUFFERS": "1", "UNITY_LIGHTMAP_FULL_HDR": "1", "UNITY_LIGHT_PROBE_PROXY_VOLUME": "1", "UNITY_PBS_USE_BRDF1": "1", "UNITY_PLATFORM_SUPPORTS_DEPTH_FETCH": "1", "UNITY_SPECCUBE_BLENDING": "1", "UNITY_SPECCUBE_BOX_PROJECTION": "1", "UNITY_USE_DITHER_MASK_FOR_ALPHABLENDED_SHADOWS": "1"}
@@ -215,6 +267,9 @@
         "vertex": {"SHADER_STAGE_VERTEX": "1"},
         "fragment": {"SHADER_STAGE_FRAGMENT": "1"}
       },
+      "stageTargets": {
+        "tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_TARGET": "50"}}
+      },
       "keywordTargets": {"INSTANCING_ON": "3.5", "PROCEDURAL_INSTANCING_ON": "4.5", "STEREO_INSTANCING_ON": "3.5", "STEREO_MULTIVIEW_ON": "3.5"},
       "settings": {"UNITY_COLORSPACE_GAMMA": "1", "UNITY_ENABLE_DETAIL_NORMALMAP": "1", "UNITY_ENABLE_REFLECTION_BUFFERS": "1", "UNITY_FRAMEBUFFER_FETCH_AVAILABLE": "1", "UNITY_LIGHTMAP_FULL_HDR": "1", "UNITY_LIGHT_PROBE_PROXY_VOLUME": "1", "UNITY_NEEDS_RENDERPASS_FBFETCH_FALLBACK": "1", "UNITY_PBS_USE_BRDF1": "1", "UNITY_SPECCUBE_BLENDING": "1", "UNITY_SPECCUBE_BOX_PROJECTION": "1", "UNITY_USE_DITHER_MASK_FOR_ALPHABLENDED_SHADOWS": "1"}
     },
@@ -235,6 +290,9 @@
       "stages": {
         "vertex": {"SHADER_STAGE_VERTEX": "1"},
         "fragment": {"SHADER_STAGE_FRAGMENT": "1"}
+      },
+      "stageTargets": {
+        "tessellation": {"2.0": {"SHADER_TARGET": "46"}, "2.5": {"SHADER_TARGET": "46"}, "3.0": {"SHADER_TARGET": "46"}, "3.5": {"SHADER_TARGET": "46"}, "4.0": {"SHADER_TARGET": "46"}, "4.5": {"SHADER_TARGET": "50"}, "4.6": {"SHADER_TARGET": "46"}, "5.0": {"SHADER_TARGET": "50"}}
       },
       "keywordTargets": {"INSTANCING_ON": "3.5", "PROCEDURAL_INSTANCING_ON": "4.5", "STEREO_INSTANCING_ON": "3.5", "STEREO_MULTIVIEW_ON": "3.5"},
       "settings": {"UNITY_COLORSPACE_GAMMA": "1", "UNITY_ENABLE_REFLECTION_BUFFERS": "1", "UNITY_FRAMEBUFFER_FETCH_AVAILABLE": "1", "UNITY_LIGHTMAP_DLDR_ENCODING": "1", "UNITY_NO_DXT5nm": "1", "UNITY_NO_RGBM": "1", "UNITY_NO_SCREENSPACE_SHADOWS": "1", "UNITY_PBS_USE_BRDF3": "1"}

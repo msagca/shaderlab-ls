@@ -59,7 +59,7 @@ Each platform's entry in the file has:
 | `stages` | What each stage measured adds, its `SHADER_STAGE_` names included. Geometry, hull and domain are measured in a pass at target 5.0 that has all three. |
 | `stageTargets` | For each set of extra stages (`geometry`, `tessellation` for hull and domain, `geometry+tessellation`), what each `#pragma target` adds to the vertex stage of a pass with them, in place of `targets`. They raise `SHADER_TARGET` to values no plain target has: 40 with a geometry stage, 46 with hull and domain, 50 with all three. |
 | `keywordTargets` | The target a keyword (`INSTANCING_ON`, the stereo keywords, ...) raises a pass at target 2.0 to, in the variants that have it. |
-| `compute` | What a compute shader gets, measured only on the platforms the editor compiles compute shaders for (its own graphics APIs on the active build target). |
+| `compute` | What a compute shader gets, measured only on the platforms the editor compiles compute shaders for (its own graphics APIs on the active build target). Unity 6000.6 defines no `SHADER_TARGET` there, nor the `UNITY_INSTANCED_*` names its graphics programs get. |
 | `settings` | Defines that come from the project's settings (the `BuiltinShaderDefine` names: color space, lightmap encoding, ...). Another project may differ, so shaderlab-ls never treats them as known in `#if`. `SHADER_API_DESKTOP` and `SHADER_API_MOBILE` are in that list too, but the build target decides them, so they are measured with the platform. |
 
 Vulkan, OpenGL Core and OpenGL ES give no code for the fragment stage alone, so only their vertex stage is measured
