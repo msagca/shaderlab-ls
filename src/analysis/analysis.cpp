@@ -458,14 +458,6 @@ namespace {
       }
     }
   }
-  // Adds `macro` to `table`. Every branch of an #if is read, so a definition with nothing in it doesn't replace one
-  // with something: of `#if A #define M float3 #else #define M #endif`, M stays a type.
-  void addMacro(hlsl::MacroTable &table, const hlsl::Macro &macro) {
-    auto it = table.find(macro.name);
-    if (it != table.end() && !it->second.body.empty() && macro.body.empty())
-      return;
-    table.insert_or_assign(macro.name, macro);
-  }
   // Scans each unit again with the macros it sees before its code: those of the files it includes, then those of the
   // include blocks before it, so that a declaration written with a macro reads as what it expands to.
   void expandIncludedMacros(Analysis &a, const AnalyzeOptions &options) {
@@ -473,19 +465,26 @@ namespace {
       if (a.isGlsl(u))
         continue;
       std::vector<size_t> visible = a.visibleUnits(u);
-      hlsl::MacroTable table;
-      for (const auto &file : includedFiles(a, visible, options.editorOverride)) {
-        for (const hlsl::Macro &macro : file->scan.macros)
-          addMacro(table, macro);
-      }
+      auto included = includedMacros(includedFiles(a, visible, options.editorOverride));
+      hlsl::MacroIndex blocks;
       for (size_t v : visible) {
         if (v == u)
           continue;
         for (const hlsl::Macro &macro : a.units[v].scan.macros)
-          addMacro(table, macro);
+          hlsl::addMacro(blocks, macro);
       }
-      if (!table.empty())
-        a.units[u].scan = scanHlsl(a.text, a.units[u].range, &table);
+      if (included->empty() && blocks.empty())
+        continue;
+      auto lookup = [&](std::string_view name) -> const hlsl::Macro * {
+        auto file = included->find(name);
+        const hlsl::Macro *fromFile = file == included->end() ? nullptr : file->second;
+        auto block = blocks.find(name);
+        // An include block's macro comes after the files', unless it has nothing in it and theirs has.
+        if (block != blocks.end() && (!fromFile || !block->second->body.empty() || fromFile->body.empty()))
+          return block->second;
+        return fromFile;
+      };
+      a.units[u].scan = scanHlsl(a.text, a.units[u].range, lookup);
     }
   }
 } // namespace
@@ -681,6 +680,36 @@ std::shared_ptr<const CachedFile> loadCachedFile(const fs::path &path) {
   std::lock_guard lock(mutex);
   cache.put(key, {time, now, file});
   return file;
+}
+std::shared_ptr<const hlsl::MacroIndex> includedMacros(const std::vector<std::shared_ptr<const CachedFile>> &files) {
+  // The index points into the files' scans, so it keeps the files.
+  struct Entry {
+    std::vector<std::shared_ptr<const CachedFile>> files;
+    hlsl::MacroIndex index;
+  };
+  static std::mutex mutex;
+  // A few include trees at a time: a document's code blocks usually share one, and an edit asks for it again.
+  static RecentCache<std::shared_ptr<const Entry>> cache(16);
+  // A cached file is replaced, not changed, when it changes on disk, so the files are known by where they are in
+  // memory; the entry keeps them, so no other file can take that place meanwhile.
+  std::string key;
+  for (const auto &file : files)
+    key += std::to_string(reinterpret_cast<uintptr_t>(file.get())) + ",";
+  {
+    std::lock_guard lock(mutex);
+    if (auto *entry = cache.find(key))
+      return {*entry, &(*entry)->index};
+  }
+  auto entry = std::make_shared<Entry>();
+  entry->files = files;
+  for (const auto &file : files) {
+    for (const hlsl::Macro &macro : file->scan.macros)
+      hlsl::addMacro(entry->index, macro);
+  }
+  std::shared_ptr<const Entry> stored = entry;
+  std::lock_guard lock(mutex);
+  cache.put(key, stored);
+  return {stored, &stored->index};
 }
 std::vector<std::shared_ptr<const CachedFile>> includedFiles(const Analysis &a, const std::vector<size_t> &units, const fs::path &editorOverride) {
   auto now = std::chrono::steady_clock::now();

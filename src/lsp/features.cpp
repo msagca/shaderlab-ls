@@ -889,29 +889,31 @@ namespace {
     std::optional<TypeRef> canonical(std::optional<TypeRef> type) const {
       if (!type)
         return type;
-      if (!aliases_) {
-        aliases_.emplace();
-        auto add = [&](const std::vector<hlsl::Macro> &macros) {
-          for (const hlsl::Macro &macro : macros) {
-            std::string_view body = trim(macro.body);
-            bool name = !macro.functionLike && !body.empty() && isIdentStart(body[0]) && std::all_of(body.begin(), body.end(), isIdentChar);
-            if (name)
-              (*aliases_)[macro.name] = std::string(body);
-          }
-        };
-        // The document's own last, so they win over an include's.
-        for (const auto &file : files_)
-          add(file->scan.macros);
-        for (size_t u : units_)
-          add(a_.units[u].scan.macros);
+      if (!included_) {
+        included_ = includedMacros(files_);
+        blocks_.emplace();
+        for (size_t u : units_) {
+          for (const hlsl::Macro &macro : a_.units[u].scan.macros)
+            hlsl::addMacro(*blocks_, macro);
+        }
       }
+      // The document's own over an include's.
+      auto macroNamed = [&](std::string_view name) -> const hlsl::Macro * {
+        if (auto it = blocks_->find(name); it != blocks_->end())
+          return it->second;
+        auto it = included_->find(name);
+        return it == included_->end() ? nullptr : it->second;
+      };
       auto resolve = [&](std::string &name) {
         // A few steps at most, so a macro that names itself can't loop: `#define A B` `#define B A`.
         for (int step = 0; step < 8; ++step) {
-          auto it = aliases_->find(name);
-          if (it == aliases_->end() || it->second == name)
+          const hlsl::Macro *macro = macroNamed(name);
+          if (!macro || macro->functionLike)
             return;
-          name = it->second;
+          std::string_view body = trim(macro->body);
+          if (body.empty() || !isIdentStart(body[0]) || !std::all_of(body.begin(), body.end(), isIdentChar) || body == name)
+            return;
+          name = std::string(body);
         }
       };
       resolve(type->name);
@@ -993,7 +995,9 @@ namespace {
     size_t unit_;
     std::vector<size_t> units_;
     std::vector<std::shared_ptr<const CachedFile>> files_;
-    mutable std::optional<std::map<std::string, std::string, std::less<>>> aliases_; // macros that name a type, made when first asked
+    // The macros the code sees, for `canonical`, gathered when first asked.
+    mutable std::shared_ptr<const hlsl::MacroIndex> included_;
+    mutable std::optional<hlsl::MacroIndex> blocks_;
   };
   // What the name at `word` names where it calls a function: on the name in a function's own declaration, that
   // declaration; on a call to an overloaded function, the overload its arguments choose, or every overload where they

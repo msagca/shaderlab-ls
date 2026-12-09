@@ -74,6 +74,9 @@ std::shared_ptr<const CachedFile> loadCachedFile(const std::filesystem::path &pa
 // The files the code of `units` includes, directly or not, in the order they are reached; CGPROGRAM code also gets
 // the files Unity includes in it (kCgImplicitIncludes). At most 400.
 std::vector<std::shared_ptr<const CachedFile>> includedFiles(const Analysis &analysis, const std::vector<size_t> &units, const std::filesystem::path &editorOverride);
+// The macros `files` define, by name: of several definitions, the last, unless it has nothing in it and an earlier one
+// has. Kept while the files are unchanged, so that an edit doesn't gather them all again.
+std::shared_ptr<const hlsl::MacroIndex> includedMacros(const std::vector<std::shared_ptr<const CachedFile>> &files);
 // Rewrites code that Unity's shader preprocessor accepts but FXC's does not, keeping line and column positions:
 // - Unity #pragma lines are blanked;
 // - #include_with_pragmas and #define_for_platform_compiler become #include and #define;

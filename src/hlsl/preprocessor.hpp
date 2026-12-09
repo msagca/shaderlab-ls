@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 namespace sls::hlsl {
 // A macro as a #define declares it.
@@ -20,6 +21,12 @@ struct Macro {
 std::optional<Macro> parseDefine(std::string_view rest);
 // The macros known at some point in the code, by name.
 using MacroTable = std::map<std::string, Macro, std::less<>>;
+// Macros by name, pointing at definitions kept elsewhere: for the many an include tree defines, which copying would cost
+// more than reading them.
+using MacroIndex = std::unordered_map<std::string_view, const Macro *>;
+// Adds `macro` to `index`. Every branch of an #if is read, so a definition with nothing in it doesn't replace one with
+// something: of `#if A #define M float3 #else #define M #endif`, M stays a type.
+void addMacro(MacroIndex &index, const Macro &macro);
 // A token of code after its macros are expanded.
 struct ExpandedToken {
   enum Kind { Ident,

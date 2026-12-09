@@ -52,9 +52,9 @@ struct HlslScan {
 };
 // A light, error-tolerant scan of HLSL in source[range]. It does not evaluate the preprocessor's conditions:
 // declarations in every #if branch are reported. It does expand the macros whose definitions it knows: its own
-// #defines, in order, over `macros`, the ones of the files it includes. Of a macro defined more than once, as in the
+// #defines, in order, over `macros`, which looks up those of the files it includes. Of a macro defined more than once, as in the
 // branches of an #if, one that expands to something is kept, so that what any branch declares is found. A use of a
 // macro it doesn't know is read as it is written. Spans are offsets into `source`, and the span of a struct's or
 // cbuffer's member lies within the span of the struct or cbuffer.
-HlslScan scanHlsl(std::string_view source, Span range, const hlsl::MacroTable *macros = nullptr);
+HlslScan scanHlsl(std::string_view source, Span range, const hlsl::MacroExpander::Lookup &macros = {});
 } // namespace sls

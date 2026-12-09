@@ -9,6 +9,11 @@ namespace {
   }
   constexpr int kMaxDepth = 64;
 } // namespace
+void addMacro(MacroIndex &index, const Macro &macro) {
+  auto [it, added] = index.try_emplace(macro.name, &macro);
+  if (!added && (!macro.body.empty() || it->second->body.empty()))
+    it->second = &macro;
+}
 std::optional<Macro> parseDefine(std::string_view rest) {
   size_t i = 0;
   while (i < rest.size() && (rest[i] == ' ' || rest[i] == '\t'))

@@ -36,7 +36,7 @@ namespace {
   }
   class Scanner {
   public:
-    Scanner(std::string_view source, Span range, const hlsl::MacroTable *macros)
+    Scanner(std::string_view source, Span range, const hlsl::MacroExpander::Lookup &macros)
       : src_(source), range_(range), macros_(macros) {}
     HlslScan run() {
       tokenize();
@@ -245,13 +245,12 @@ namespace {
         return &it->second;
       if (undefined_.contains(name) || !macros_)
         return nullptr;
-      auto it = macros_->find(name);
-      return it == macros_->end() ? nullptr : &it->second;
+      return macros_(name);
     }
     // Replaces the tokens with their expansion, a stretch at a time: each #define and #undef applies from where it is
     // on, and each #if, #else and #endif is moved to where its stretch now starts.
     void expandTokens() {
-      if (events_.empty() && (!macros_ || macros_->empty()))
+      if (events_.empty() && !macros_)
         return;
       std::vector<T> raw = std::move(tokens_);
       tokens_.clear();
@@ -866,7 +865,7 @@ namespace {
     int dead_ = 0; // how deep in an #if 0 the tokenizer is, counting the #if blocks inside it
     // Where the names declared so far begin, with the names: one macro's use can declare several.
     std::set<std::pair<size_t, std::string>> declared_;
-    const hlsl::MacroTable *macros_; // the macros of the files included before the code
+    const hlsl::MacroExpander::Lookup &macros_; // the macros of the files included before the code
     std::vector<Event> events_;
     std::set<size_t> expanded_; // where the uses of macros that expanded begin
     hlsl::MacroTable own_; // the code's own macros, as far as the expansion has got
@@ -876,7 +875,7 @@ namespace {
     HlslScan out_;
   };
 } // namespace
-HlslScan scanHlsl(std::string_view source, Span range, const hlsl::MacroTable *macros) {
+HlslScan scanHlsl(std::string_view source, Span range, const hlsl::MacroExpander::Lookup &macros) {
   return Scanner(source, range, macros).run();
 }
 } // namespace sls
