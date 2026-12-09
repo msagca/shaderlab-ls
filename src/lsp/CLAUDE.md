@@ -26,10 +26,11 @@ end, and each calls helpers in the anonymous namespace above it:
 | signature help | `signatureHelp` | `signature`, `TypeResolver::choose` |
 | symbols | `documentSymbols`, `workspaceSymbols` | `declSymbols` (nests members by span), `entryPragmas`, `functionFacts` and `ConstantResolver` (entry points, numthreads), `fuzzyMatch` |
 | references, highlights | `references`, `documentHighlights` | `symbolUses`, `propertyUses`, `crossFileUses`, `reachesWorkspace` |
-| rename | `prepareRename`, `rename` | `renamable`, `renameEdits`, `nameInUse`, `textureCompanions` |
+| rename | `prepareRename`, `rename` | `renamable`, `renameEdits`, `refuseMacroDecls` (names a macro's expansion declares), `nameInUse`, `textureCompanions` |
 
 Member access (`a.b.c`) is resolved by `chainBefore` and the `TypeResolver`, which also types a call's arguments
-(`typeOf`) and picks the overload they choose (`callAt`, `overloads`) with `hlsl/types`. Locals and parameters come from
+(`typeOf`) and picks the overload they choose (`callAt`, `overloads`) with `hlsl/types`. `canonical` reads a type written
+as a macro, such as Core's `real3`, as the type the macro names. Locals and parameters come from
 `localBindings` in `hlsl/scopes.cpp`.
 
 A request that is understood but can't be done safely throws `RequestRefused` with the reason for the user. Don't

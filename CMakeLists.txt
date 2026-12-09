@@ -83,6 +83,7 @@ add_executable(shaderlab-ls
   src/hlsl/scopes.cpp
   src/hlsl/builtins.cpp
   src/hlsl/types.cpp
+  src/hlsl/preprocessor.cpp
   src/unity/project.cpp
   src/unity/defines.cpp
   ${UNITY_DEFINES_DATA}

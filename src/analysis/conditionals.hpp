@@ -1,6 +1,7 @@
 #pragma once
 #include <common/text.hpp>
 #include <functional>
+#include <hlsl/preprocessor.hpp>
 #include <map>
 #include <optional>
 #include <set>
@@ -15,6 +16,9 @@ struct MacroState {
   std::map<std::string, std::optional<long long>, std::less<>> defined; // with its value, when it is a number
   std::set<std::string, std::less<>> undefined;
   std::set<std::string, std::less<>> unknown; // defined or #undef'd in code that may or may not be compiled
+  // The definitions of the names in `defined` that a #define in code compiled for certain gave, which a condition
+  // expands: #if AT_LEAST(MY_LEVEL, 10) once AT_LEAST and MY_LEVEL are known.
+  hlsl::MacroTable macros;
   // Whether a name in none of the three is not defined (true) or not known (false): a program sees all its code
   // and knows what it defines, an include file is compiled with what its includer defined first.
   bool closed = true;
@@ -26,7 +30,8 @@ struct MacroState {
 // the directive that turns it off to the start of the one that turns it back on.
 std::vector<Span> inactiveRegions(std::string_view text, Span range, MacroState &state);
 // The value of a #if expression with what `state` knows: nothing when it depends on what is not known, or can't be
-// parsed. A function-like macro's call is not expanded.
+// parsed. The macros whose definitions `state` has are expanded; a call to any other function-like macro is not
+// known.
 std::optional<long long> evaluateExpression(std::string_view expression, const MacroState &state);
 // A condition code is compiled under: `condition` is a #if expression (#ifdef X is "defined(X)"), and `holds` whether
 // it is true there or false, as the conditions of the branches before an #else are.

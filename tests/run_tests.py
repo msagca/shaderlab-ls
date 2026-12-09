@@ -1257,6 +1257,91 @@ def main():
               "definition picks among the overloads of an included file: " + str(found))
         client.notify("textDocument/didClose", {"textDocument": {"uri": main_uri}})
 
+    print("macros")
+    macro_lines = [
+        "#define MY_INSTANCE_ID uint instanceID : SV_InstanceID;",
+        "#define MY_REAL3 float3",
+        "#define AT_LEAST(a, b) ((a) >= (b))",
+        "#define MY_LEVEL 5",
+        "struct Attributes",
+        "{",
+        "    float4 positionOS : POSITION;",
+        "    MY_INSTANCE_ID",
+        "};",
+        "#if AT_LEAST(MY_LEVEL, 10)",
+        "float neverCompiled;",
+        "#endif",
+        "float4 vert(Attributes input) : SV_POSITION",
+        "{",
+        "    MY_REAL3 n = 0;",
+        "    float2 v = n.xy;",
+        "    uint id = input.instanceID;",
+        "    return n.x;",
+        "}",
+    ]
+    macro_uri = uri_for(FIXTURES / "unsaved_macros.hlsl")
+    client.notify("textDocument/didOpen", {"textDocument": {"uri": macro_uri, "languageId": "hlsl", "version": 1,
+                                                            "text": "\n".join(macro_lines) + "\n"}})
+    macro_faded = sorted(x["range"]["start"]["line"] for x in diags(client, macro_uri) if x.get("tags") == [1])
+
+    def macro_at(needle, skip=0):
+        line = next(i for i, text in enumerate(macro_lines) if needle in text)
+        return {"textDocument": {"uri": macro_uri}, "position": {"line": line, "character": macro_lines[line].index(needle) + skip}}
+
+    fields = labels(client.request("textDocument/completion", macro_at("input.instanceID", len("input."))))
+    check({"positionOS", "instanceID"} <= fields, "a field a macro declares is a member: " + str(fields))
+    found = client.request("textDocument/definition", macro_at("input.instanceID", len("input.") + 1))
+    check(found is not None and found["range"]["start"]["line"] == 7, "definition of a field a macro declares goes to the macro's use: " + str(found))
+    hover = client.request("textDocument/hover", macro_at("input.instanceID", len("input.") + 1))
+    check(hover is not None and "instanceID" in hover["contents"]["value"], "and hover shows it")
+    components = labels(client.request("textDocument/completion", macro_at("n.xy", len("n."))))
+    check({"x", "y", "z"} <= components and "w" not in components, "a local whose type is a macro has the type's members: " + str(sorted(components)[:8]))
+    check(macro_faded == [10], "a function-like macro's call in #if is expanded: " + str(macro_faded))
+
+    def rename_refusal(position):
+        try:
+            client.request("textDocument/rename", {**position, "newName": "renamed"})
+        except AssertionError as error:
+            return str(error)
+        return ""
+
+    check("macro" in rename_refusal(macro_at("input.instanceID", len("input.") + 1)), "renaming a field a macro declares is refused")
+    renamed = client.request("textDocument/rename", {**macro_at("n.xy"), "newName": "normal"})
+    check(renamed is not None and len(renamed["changes"][macro_uri]) == 3, "a local declared with a macro type renames as usual")
+    client.notify("textDocument/didClose", {"textDocument": {"uri": macro_uri}})
+    with tempfile.TemporaryDirectory() as temp:
+        folder = pathlib.Path(temp).resolve()
+        (folder / "Defs.hlsl").write_text("#define EXTRA_FIELD float extra;\n#define REAL2 float2\n#define DECLARE_TEX(name) Texture2D name; SamplerState sampler##name\n",
+                                          encoding="utf-8")
+        user_text = "\n".join([
+            '#include "Defs.hlsl"',
+            '#include "Missing.hlsl"',
+            "struct S { float a; EXTRA_FIELD };",
+            "DECLARE_TEX(_Main);",
+            "#if FROM_MISSING",
+            "float maybe;",
+            "#endif",
+            "float f(S s, REAL2 uv) { return s.extra + uv.x + _Main.Sample(sampler_Main, uv).x; }",
+        ]) + "\n"
+        (folder / "User.hlsl").write_text(user_text, encoding="utf-8")
+        user_uri = uri_for(folder / "User.hlsl")
+        user_lines = user_text.split("\n")
+        client.notify("textDocument/didOpen", {"textDocument": {"uri": user_uri, "languageId": "hlsl", "version": 1, "text": user_text}})
+        user_faded = sorted(x["range"]["start"]["line"] for x in diags(client, user_uri) if x.get("tags") == [1])
+
+        def user_at(needle, skip=0):
+            line = next(i for i, text in enumerate(user_lines) if needle in text)
+            return {"textDocument": {"uri": user_uri}, "position": {"line": line, "character": user_lines[line].index(needle) + skip}}
+
+        check("extra" in labels(client.request("textDocument/completion", user_at("s.extra", 2))), "a field an included file's macro declares")
+        check("y" in labels(client.request("textDocument/completion", user_at("uv.x", 3))), "a parameter whose type is an included file's macro")
+        found = client.request("textDocument/definition", user_at("sampler_Main", 1))
+        check(found is not None and found["range"]["start"]["line"] == 3, "a name a macro pastes together goes to the macro's use: " + str(found))
+        check("Sample" in labels(client.request("textDocument/completion", user_at("_Main.Sample", 6))), "a texture an included file's macro declares")
+        check("macro" in rename_refusal(user_at("sampler_Main", 1)), "renaming a name a macro pastes together is refused")
+        check(user_faded == [], "an include that can't be found leaves what it might define unknown, without an editor: " + str(user_faded))
+        client.notify("textDocument/didClose", {"textDocument": {"uri": user_uri}})
+
     print("references / highlights / rename")
     refs_source = "\n".join([
         'Shader "Tests/References"',

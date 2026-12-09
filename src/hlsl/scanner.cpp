@@ -14,6 +14,7 @@ namespace {
     TK kind;
     Span span;
     std::string_view text;
+    bool expanded = false; // from a macro's body: `span` is the macro's use
   };
   std::string collapse(std::string_view text) {
     std::string result;
@@ -35,14 +36,20 @@ namespace {
   }
   class Scanner {
   public:
-    Scanner(std::string_view source, Span range)
-      : src_(source), range_(range) {}
+    Scanner(std::string_view source, Span range, const hlsl::MacroTable *macros)
+      : src_(source), range_(range), macros_(macros) {}
     HlslScan run() {
       tokenize();
+      expandTokens();
       walk();
       return std::move(out_);
     }
   private:
+    struct Event {
+      size_t token; // the token the directive comes before
+      std::optional<size_t> macro; // a #define, as an index into out_.macros
+      std::string undefined; // or the name an #undef takes away
+    };
     // ---- tokenizer + directives ----------------------------------------------
     void tokenize() {
       size_t i = range_.begin;
@@ -215,9 +222,89 @@ namespace {
           decl.detail = std::move(text);
           decl.doc = docComment(hash, whole.begin + code);
           out_.decls.push_back(std::move(decl));
+          std::string joined = defineText(src_.substr(whole.begin, whole.end - whole.begin), code);
+          size_t keyword = joined.find("define");
+          if (auto definition = hlsl::parseDefine(std::string_view(joined).substr(keyword + 6))) {
+            events_.push_back({tokens_.size(), out_.macros.size(), {}});
+            out_.macros.push_back(std::move(*definition));
+          }
         }
+      } else if (name == "undef") {
+        skipSpaces();
+        Span macro = word();
+        if (!macro.empty())
+          events_.push_back({tokens_.size(), std::nullopt, std::string(src_.substr(macro.begin, macro.end - macro.begin))});
       }
       return lineEnd;
+    }
+    // ---- macro expansion -----------------------------------------------------
+    // The macro `name` stands for where the expansion has got to: its own #define, unless an #undef took it away,
+    // or else the one of a file it includes.
+    const hlsl::Macro *macroNamed(std::string_view name) const {
+      if (auto it = own_.find(name); it != own_.end())
+        return &it->second;
+      if (undefined_.contains(name) || !macros_)
+        return nullptr;
+      auto it = macros_->find(name);
+      return it == macros_->end() ? nullptr : &it->second;
+    }
+    // Replaces the tokens with their expansion, a stretch at a time: each #define and #undef applies from where it is
+    // on, and each #if, #else and #endif is moved to where its stretch now starts.
+    void expandTokens() {
+      if (events_.empty() && (!macros_ || macros_->empty()))
+        return;
+      std::vector<T> raw = std::move(tokens_);
+      tokens_.clear();
+      expander_.emplace([this](std::string_view name) { return macroNamed(name); });
+      auto kindOf = [](TK kind) {
+        return kind == TK::Ident ? hlsl::ExpandedToken::Ident : kind == TK::Number ? hlsl::ExpandedToken::Number
+                                                              : kind == TK::String ? hlsl::ExpandedToken::String
+                                                                                   : hlsl::ExpandedToken::Punct;
+      };
+      auto tkOf = [](hlsl::ExpandedToken::Kind kind) {
+        return kind == hlsl::ExpandedToken::Ident ? TK::Ident : kind == hlsl::ExpandedToken::Number ? TK::Number
+                                                              : kind == hlsl::ExpandedToken::String ? TK::String
+                                                                                                    : TK::Punct;
+      };
+      size_t start = 0, event = 0, branch = 0;
+      while (true) {
+        size_t next = raw.size();
+        if (event < events_.size())
+          next = std::min(next, events_[event].token);
+        if (branch < branches_.size())
+          next = std::min(next, branches_[branch].token);
+        if (next > start) {
+          std::vector<hlsl::ExpandedToken> stretch;
+          for (size_t i = start; i < next; ++i)
+            stretch.push_back({kindOf(raw[i].kind), raw[i].text, raw[i].span, false});
+          for (const hlsl::ExpandedToken &token : expander_->expand(stretch)) {
+            if (token.expanded)
+              expanded_.insert(token.origin.begin);
+            tokens_.push_back({tkOf(token.kind), token.origin, token.text, token.expanded});
+          }
+        }
+        start = next;
+        for (; event < events_.size() && events_[event].token == next; ++event)
+          apply(events_[event]);
+        for (; branch < branches_.size() && branches_[branch].token == next; ++branch)
+          branches_[branch].token = tokens_.size();
+        if (start >= raw.size() && event >= events_.size() && branch >= branches_.size())
+          break;
+      }
+    }
+    // Makes a #define or #undef take effect. Both branches of an #if are read, so a definition with nothing in it
+    // doesn't replace one with something: `#ifdef A #define M float3 #else #define M #endif` keeps M a type.
+    void apply(const Event &event) {
+      if (!event.macro) {
+        own_.erase(event.undefined);
+        undefined_.insert(event.undefined);
+        return;
+      }
+      const hlsl::Macro &macro = out_.macros[*event.macro];
+      const hlsl::Macro *current = macroNamed(macro.name);
+      if (current && !current->body.empty() && macro.body.empty())
+        return;
+      own_.insert_or_assign(macro.name, macro);
     }
     // A #define as one line: its continued lines joined and its comments left out. `code` is set to where the
     // comment that ends it starts, relative to the directive, or to its end.
@@ -498,7 +585,7 @@ namespace {
         if (isPunct(token, '(')) {
           if (i < start + 2 || member[i - 1]->kind != TK::Ident)
             return false;
-          std::string detail = collapse(src_.substr(member[start]->span.begin, end - member[start]->span.begin));
+          std::string detail = text(member, start, member.size(), end);
           auto decl = addDecl(DeclKind::Function, *member[i - 1], detail, structName, member[0]->span.begin, end);
           if (decl)
             out_.decls[*decl].attributes = attributes(member, start);
@@ -511,7 +598,7 @@ namespace {
     std::string attributes(const std::vector<const T *> &tokens, size_t start) const {
       if (start == 0 || start > tokens.size())
         return "";
-      return collapse(src_.substr(tokens[0]->span.begin, tokens[start - 1]->span.end - tokens[0]->span.begin));
+      return text(tokens, 0, start);
     }
     // NAME(...) and nothing more: no declaration goes on after that with another identifier.
     static bool isMacroCall(const std::vector<const T *> &statement) {
@@ -555,7 +642,7 @@ namespace {
         if (isPunct(token, '(') && bracket == 0) {
           if (i >= start + 2 && statement[i - 1]->kind == TK::Ident) {
             const T &nameToken = *statement[i - 1];
-            std::string detail = collapse(src_.substr(statement[start]->span.begin, brace.span.begin - statement[start]->span.begin));
+            std::string detail = text(statement, start, statement.size(), brace.span.begin);
             auto decl = addDecl(DeclKind::Function, nameToken, detail, "", statement[0]->span.begin, brace.span.begin);
             if (decl)
               out_.decls[*decl].attributes = attributes(statement, start);
@@ -582,7 +669,7 @@ namespace {
             name = statement[i];
         }
         if (name && name != statement[1])
-          addDecl(DeclKind::Struct, *name, collapse(src_.substr(first.span.begin, statement.back()->span.end - first.span.begin)), "", first.span.begin, statement.back()->span.end);
+          addDecl(DeclKind::Struct, *name, text(statement, 0, statement.size()), "", first.span.begin, statement.back()->span.end);
         return;
       }
       // Resource macros such as TEXTURE2D(_BaseMap); SAMPLER(sampler_BaseMap); and the ones that take the type
@@ -597,7 +684,7 @@ namespace {
         // A pair such as UNITY_INSTANCING_BUFFER_START(Props) ... _END(Props) declares the name once; with
         // semicolons, the same name in two #if branches is two declarations the variant picks between.
         if (upper && names && (!bare || bareDeclared_.insert(std::string(name.text)).second)) {
-          addDecl(DeclKind::Variable, name, collapse(src_.substr(first.span.begin, statement.back()->span.end - first.span.begin)), container, first.span.begin, statement.back()->span.end);
+          addDecl(DeclKind::Variable, name, text(statement, 0, statement.size()), container, first.span.begin, statement.back()->span.end);
         }
         return;
       }
@@ -614,7 +701,7 @@ namespace {
       if (statement.size() < 2)
         return;
       size_t declEnd = statement.back()->span.end;
-      std::string detail = collapse(src_.substr(statement.front()->span.begin, declEnd - statement.front()->span.begin));
+      std::string detail = text(statement, 0, statement.size());
       const T *candidate = nullptr;
       bool stopped = false;
       int nesting = 0;
@@ -647,14 +734,39 @@ namespace {
       if (candidate && identCount >= 2)
         addDecl(kind, *candidate, detail, container, statement.front()->span.begin, declEnd);
     }
+    // The code of tokens[from, to) on one line, for a declaration's detail: from where the first begins to `end`, or
+    // else to where the last ends. Where a macro's use is in it, its expansion stands in its place, so that the detail
+    // declares what the code compiles to.
+    std::string text(const std::vector<const T *> &tokens, size_t from, size_t to, size_t end = std::string_view::npos) const {
+      const T &first = *tokens[from];
+      if (end == std::string_view::npos)
+        end = tokens[to - 1]->span.end;
+      bool expanded = std::any_of(expanded_.lower_bound(first.span.begin), expanded_.end(), [&](size_t at) { return at < end; });
+      if (!expanded)
+        return collapse(src_.substr(first.span.begin, end - first.span.begin));
+      // Tokens from the expansion share the span of the macro's use, so the statement is read by its tokens.
+      std::string result;
+      std::string_view previous;
+      for (size_t i = from; i < to; ++i) {
+        const T *token = tokens[i];
+        bool glued = result.empty() || token->text == "," || token->text == ";" || token->text == ")" || token->text == "]" ||
+                     token->text == "." || previous == "(" || previous == "[" || previous == ".";
+        if (!glued)
+          result.push_back(' ');
+        result.append(token->text);
+        previous = token->text;
+      }
+      return result;
+    }
     // `begin` is where the declaration starts, and `end` where its header ends if a comment after it on the same line
     // should count too. The declaration's span runs from `begin` to `end`, or to its name, for the caller to extend to
     // the end of its body. Returns where the declaration is, unless it was declared already.
     std::optional<size_t> addDecl(DeclKind kind, const T &name, std::string detail, std::string container, size_t begin, size_t end = std::string_view::npos) {
       // A statement an #else picks up again can finish a second time.
-      if (!declared_.insert(name.span.begin).second)
+      if (!declared_.insert({name.span.begin, std::string(name.text)}).second)
         return std::nullopt;
       HlslDecl decl;
+      decl.expanded = name.expanded;
       decl.kind = kind;
       decl.name = std::string(name.text);
       decl.nameSpan = name.span;
@@ -752,12 +864,19 @@ namespace {
     };
     std::vector<Branch> branches_;
     int dead_ = 0; // how deep in an #if 0 the tokenizer is, counting the #if blocks inside it
-    std::set<size_t> declared_; // where the names declared so far begin
+    // Where the names declared so far begin, with the names: one macro's use can declare several.
+    std::set<std::pair<size_t, std::string>> declared_;
+    const hlsl::MacroTable *macros_; // the macros of the files included before the code
+    std::vector<Event> events_;
+    std::set<size_t> expanded_; // where the uses of macros that expanded begin
+    hlsl::MacroTable own_; // the code's own macros, as far as the expansion has got
+    std::set<std::string, std::less<>> undefined_; // the names an #undef has taken away
+    std::optional<hlsl::MacroExpander> expander_; // the text of the tokens it makes lives here, so it outlives them
     std::set<std::string, std::less<>> bareDeclared_; // the names macros with no semicolon after them have declared
     HlslScan out_;
   };
 } // namespace
-HlslScan scanHlsl(std::string_view source, Span range) {
-  return Scanner(source, range).run();
+HlslScan scanHlsl(std::string_view source, Span range, const hlsl::MacroTable *macros) {
+  return Scanner(source, range, macros).run();
 }
 } // namespace sls

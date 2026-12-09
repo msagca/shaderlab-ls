@@ -46,8 +46,14 @@ namespace {
   class Expression {
   public:
     Expression(std::string_view text, const MacroState &state)
-      : text_(text), state_(state) {
+      : text_(text), state_(state), expander_([&state](std::string_view name) -> const hlsl::Macro * {
+          auto it = state.macros.find(name);
+          return it == state.macros.end() ? nullptr : &it->second;
+        },
+                                      true) {
       tokenize();
+      if (!state.macros.empty())
+        expandMacros();
     }
     Value evaluate() {
       Value value = conditional();
@@ -75,6 +81,29 @@ namespace {
           tokens_.push_back(text_.substr(i, length));
           i += length;
         }
+      }
+    }
+    // The tokens with the macros `state` knows expanded. A macro's body is read one character of punctuation at a
+    // time, so the two of an operator such as && are joined again where they are next to each other.
+    void expandMacros() {
+      std::vector<hlsl::ExpandedToken> tokens;
+      for (std::string_view token : tokens_) {
+        auto kind = isIdentStart(token[0])                               ? hlsl::ExpandedToken::Ident
+                    : std::isdigit(static_cast<unsigned char>(token[0])) ? hlsl::ExpandedToken::Number
+                                                                         : hlsl::ExpandedToken::Punct;
+        tokens.push_back({kind, token, {}, false});
+      }
+      static const std::string_view kTwo[] = {"&&", "||", "==", "!=", "<=", ">=", "<<", ">>"};
+      tokens_.clear();
+      for (const hlsl::ExpandedToken &token : expander_.expand(tokens)) {
+        if (!tokens_.empty() && tokens_.back().size() == 1 && token.text.size() == 1 && tokens_.back().data() + 1 == token.text.data()) {
+          std::string_view pair(tokens_.back().data(), 2);
+          if (std::find(std::begin(kTwo), std::end(kTwo), pair) != std::end(kTwo)) {
+            tokens_.back() = pair;
+            continue;
+          }
+        }
+        tokens_.push_back(token.text);
       }
     }
     std::string_view peek() const {
@@ -250,6 +279,7 @@ namespace {
     }
     std::string_view text_;
     const MacroState &state_;
+    hlsl::MacroExpander expander_; // holds the text of the tokens it expands to
     std::vector<std::string_view> tokens_;
     size_t at_ = 0;
     bool failed_ = false;
@@ -439,6 +469,7 @@ std::vector<Span> inactiveRegions(std::string_view text, Span range, MacroState 
         state.defined.erase(macro);
         state.undefined.erase(macro);
         state.unknown.erase(macro);
+        state.macros.erase(macro);
         if (!certain()) {
           state.unknown.insert(macro); // in code that may not be compiled
         } else if (name == "undef") {
@@ -446,6 +477,8 @@ std::vector<Span> inactiveRegions(std::string_view text, Span range, MacroState 
         } else {
           bool functionLike = end < rest.size() && rest[end] == '(';
           state.defined[macro] = functionLike ? std::nullopt : number(trim(std::string_view(rest).substr(end)));
+          if (auto definition = hlsl::parseDefine(rest))
+            state.macros[macro] = std::move(*definition);
         }
       }
     }

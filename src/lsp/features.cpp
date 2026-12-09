@@ -531,13 +531,13 @@ namespace {
       auto chain = chainBefore(a_.text, dot, a_.units[unit_].range.begin);
       if (!chain)
         return std::nullopt;
-      std::optional<TypeRef> type = baseType(chain->front(), dot);
+      std::optional<TypeRef> type = canonical(baseType(chain->front(), dot));
       for (size_t i = 0; type && i < chain->size(); ++i) {
         const Segment &segment = (*chain)[i];
         if (i > 0)
-          type = member(*type, segment);
+          type = canonical(member(*type, segment));
         for (int k = 0; type && k < segment.indexes; ++k)
-          type = element(*type);
+          type = canonical(element(*type));
       }
       return type;
     }
@@ -811,10 +811,10 @@ namespace {
             bool call = punct(at_, '(');
             if (call)
               skipGroup();
-            type = type ? resolver_.member(*type, Segment{name, 0, call}) : std::nullopt;
+            type = type ? resolver_.canonical(resolver_.member(*type, Segment{name, 0, call})) : std::nullopt;
           } else if (punct(at_, '[')) {
             skipGroup();
-            type = type ? resolver_.element(*type) : std::nullopt;
+            type = type ? resolver_.canonical(resolver_.element(*type)) : std::nullopt;
           } else if (peekOperator() == "++" || peekOperator() == "--") {
             at_ += 2;
           } else {
@@ -879,10 +879,45 @@ namespace {
     // The type of a value named `name` at `offset`: a parameter, a local or a global.
     std::optional<TypeRef> valueType(std::string_view name, size_t offset) const {
       if (auto local = localType(name, offset))
-        return local;
+        return canonical(local);
       if (auto global = find(name, {DeclKind::Variable}))
-        return typeInDetail(global->decl->detail, name);
+        return canonical(typeInDetail(global->decl->detail, name));
       return std::nullopt;
+    }
+    // `type` with the macros it is written with replaced by the types they stand for: `MY_REAL3` for float3, and
+    // Core's `real3`. Only a macro whose body is one name counts; others are left as written.
+    std::optional<TypeRef> canonical(std::optional<TypeRef> type) const {
+      if (!type)
+        return type;
+      if (!aliases_) {
+        aliases_.emplace();
+        auto add = [&](const std::vector<hlsl::Macro> &macros) {
+          for (const hlsl::Macro &macro : macros) {
+            std::string_view body = trim(macro.body);
+            bool name = !macro.functionLike && !body.empty() && isIdentStart(body[0]) && std::all_of(body.begin(), body.end(), isIdentChar);
+            if (name)
+              (*aliases_)[macro.name] = std::string(body);
+          }
+        };
+        // The document's own last, so they win over an include's.
+        for (const auto &file : files_)
+          add(file->scan.macros);
+        for (size_t u : units_)
+          add(a_.units[u].scan.macros);
+      }
+      auto resolve = [&](std::string &name) {
+        // A few steps at most, so a macro that names itself can't loop: `#define A B` `#define B A`.
+        for (int step = 0; step < 8; ++step) {
+          auto it = aliases_->find(name);
+          if (it == aliases_->end() || it->second == name)
+            return;
+          name = it->second;
+        }
+      };
+      resolve(type->name);
+      if (!type->element.empty())
+        resolve(type->element);
+      return type;
     }
     // The type a call to `name` at `offset` gives: the return type of the overload its arguments choose, or the one
     // all its overloads share; an intrinsic's from its signatures.
@@ -891,10 +926,10 @@ namespace {
       if (candidates.empty())
         return hlsl::intrinsicType(name, arguments);
       if (auto chosen = choose(name, candidates, arguments, false))
-        return typeInDetail(candidates[*chosen].decl->detail, name);
+        return canonical(typeInDetail(candidates[*chosen].decl->detail, name));
       std::optional<TypeRef> shared;
       for (const FoundDecl &candidate : candidates) {
-        auto type = typeInDetail(candidate.decl->detail, name);
+        auto type = canonical(typeInDetail(candidate.decl->detail, name));
         if (!type || (shared && shared->name != type->name))
           return std::nullopt;
         shared = type;
@@ -958,6 +993,7 @@ namespace {
     size_t unit_;
     std::vector<size_t> units_;
     std::vector<std::shared_ptr<const CachedFile>> files_;
+    mutable std::optional<std::map<std::string, std::string, std::less<>>> aliases_; // macros that name a type, made when first asked
   };
   // What the name at `word` names where it calls a function: on the name in a function's own declaration, that
   // declaration; on a call to an overloaded function, the overload its arguments choose, or every overload where they
@@ -2712,9 +2748,27 @@ json documentHighlights(const Analysis &a, size_t offset, const FeatureContext &
 }
 namespace {
   // The symbol a rename starts from, refused when it can't be renamed safely.
-  SymbolUses renamable(std::optional<SymbolUses> uses, const Workspace &workspace) {
+  // A name a macro's body declares, as `DECLARE_TEX(_Main)` declares `sampler_Main`, is renamed only in the macro:
+  // replacing the macro's use would change what it declares, and its uses alone would no longer name it.
+  void refuseMacroDecls(const Analysis &a, const std::vector<size_t> &units, const std::vector<Span> &spans, const std::string &name) {
+    auto refuse = [&] {
+      throw RequestRefused(name + " is declared by a macro's expansion, so it can only be renamed by changing the macro.");
+    };
+    for (Span span : spans) {
+      if (span.end > a.text.size() || a.text.compare(span.begin, span.end - span.begin, name) != 0)
+        refuse();
+    }
+    for (size_t v : units) {
+      for (const HlslDecl &decl : a.units[v].scan.decls) {
+        if (decl.name == name && decl.expanded)
+          refuse();
+      }
+    }
+  }
+  SymbolUses renamable(const Analysis &a, std::optional<SymbolUses> uses, const Workspace &workspace) {
     if (!uses)
       throw RequestRefused("There is no symbol here to rename.");
+    refuseMacroDecls(a, uses->units, uses->spans, uses->name);
     // A symbol from an include file is renamed in that file and everything including it, when they are the user's.
     if (uses->kind == SymbolUses::Kind::External && uses->declFile && workspace.contains(*uses->declFile))
       uses->refusal.clear();
@@ -2725,6 +2779,7 @@ namespace {
   // The edits renaming `spans` in one file, and with a texture property the variables Unity binds by its name in
   // `units`.
   json renameEdits(const Analysis &a, const std::vector<size_t> &units, const std::vector<Span> &spans, bool texture, const std::string &from, const std::string &to, Encoding encoding) {
+    refuseMacroDecls(a, units, spans, from);
     json edits = json::array();
     auto edit = [&](Span span, const std::string &text) {
       edits.push_back({{"range", toRange(a.text, a.lines, span, encoding)}, {"newText", text}});
@@ -2750,11 +2805,11 @@ json prepareRename(const Analysis &a, size_t offset, const FeatureContext &conte
   auto found = symbolUses(a, offset, context);
   if (!found)
     return nullptr;
-  SymbolUses uses = renamable(std::move(found), workspace);
+  SymbolUses uses = renamable(a, std::move(found), workspace);
   return {{"range", toRange(a.text, a.lines, uses.at, context.encoding)}, {"placeholder", uses.name}};
 }
 json rename(const Analysis &a, const std::string &uri, size_t offset, const std::string &newName, const FeatureContext &context, const Workspace &workspace) {
-  SymbolUses uses = renamable(symbolUses(a, offset, context), workspace);
+  SymbolUses uses = renamable(a, symbolUses(a, offset, context), workspace);
   if (newName.empty() || !isIdentStart(newName[0]) || !std::all_of(newName.begin(), newName.end(), isIdentChar))
     throw RequestRefused("'" + newName + "' is not a valid identifier.");
   if (isBuiltinName(newName))

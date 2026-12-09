@@ -307,9 +307,13 @@ namespace {
   // more of the SHADER_API_, SHADER_AVAILABLE_ and SHADER_REQUIRE_ families than the few the state sets, depending on
   // the platform and target (SHADER_API_DX11 and SHADER_AVAILABLE_DERIVATIVES for Direct3D 11), so a name of those
   // families that the state doesn't set is not known either.
+  // An #include the document writes that names no file found, as when Unity's packages are not installed: anything may
+  // be defined there, so every name is. The files found are left out, as their includes sit under the #if of each
+  // platform, where most name files that are not there.
   std::function<bool(std::string_view)> definedElsewhere(const Analysis &a, const fs::path &editorOverride) {
     auto included = std::make_shared<std::optional<std::set<std::string, std::less<>>>>();
-    return [&a, editorOverride, included](std::string_view name) {
+    auto missing = std::make_shared<bool>(false);
+    return [&a, editorOverride, included, missing](std::string_view name) {
       for (std::string_view prefix : {"__", "UNITY_", "SHADER_STAGE_", "SHADER_API_", "SHADER_AVAILABLE_", "SHADER_REQUIRE_"}) {
         if (name.starts_with(prefix))
           return true;
@@ -321,6 +325,11 @@ namespace {
           if (!a.isGlsl(u))
             code.push_back(u);
         }
+        auto project = UnityProject::forFile(a.path, editorOverride);
+        for (size_t u : code) {
+          for (const HlslInclude &include : a.units[u].scan.includes)
+            *missing = *missing || !project->resolveInclude(include.path, a.path.parent_path());
+        }
         for (const auto &file : includedFiles(a, code, editorOverride)) {
           for (const HlslDecl &decl : file->scan.decls) {
             if (decl.kind == DeclKind::Macro)
@@ -328,7 +337,7 @@ namespace {
           }
         }
       }
-      return (*included)->contains(name);
+      return *missing || (*included)->contains(name);
     };
   }
   // The code in both lists.
@@ -449,6 +458,36 @@ namespace {
       }
     }
   }
+  // Adds `macro` to `table`. Every branch of an #if is read, so a definition with nothing in it doesn't replace one
+  // with something: of `#if A #define M float3 #else #define M #endif`, M stays a type.
+  void addMacro(hlsl::MacroTable &table, const hlsl::Macro &macro) {
+    auto it = table.find(macro.name);
+    if (it != table.end() && !it->second.body.empty() && macro.body.empty())
+      return;
+    table.insert_or_assign(macro.name, macro);
+  }
+  // Scans each unit again with the macros it sees before its code: those of the files it includes, then those of the
+  // include blocks before it, so that a declaration written with a macro reads as what it expands to.
+  void expandIncludedMacros(Analysis &a, const AnalyzeOptions &options) {
+    for (size_t u = 0; u < a.units.size(); ++u) {
+      if (a.isGlsl(u))
+        continue;
+      std::vector<size_t> visible = a.visibleUnits(u);
+      hlsl::MacroTable table;
+      for (const auto &file : includedFiles(a, visible, options.editorOverride)) {
+        for (const hlsl::Macro &macro : file->scan.macros)
+          addMacro(table, macro);
+      }
+      for (size_t v : visible) {
+        if (v == u)
+          continue;
+        for (const hlsl::Macro &macro : a.units[v].scan.macros)
+          addMacro(table, macro);
+      }
+      if (!table.empty())
+        a.units[u].scan = scanHlsl(a.text, a.units[u].range, &table);
+    }
+  }
 } // namespace
 std::shared_ptr<const Analysis> analyze(fs::path path, std::string text, const AnalyzeOptions &options) {
   auto analysis = std::make_shared<Analysis>();
@@ -476,6 +515,7 @@ std::shared_ptr<const Analysis> analyze(fs::path path, std::string text, const A
       unit.scan = scanHlsl(analysis->text, unit.range);
     analysis->units.push_back(std::move(unit));
   }
+  expandIncludedMacros(*analysis, options);
   for (size_t i = 0; i < analysis->units.size(); ++i) {
     if (analysis->isGlsl(i))
       continue;
