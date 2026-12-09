@@ -98,7 +98,9 @@ namespace ShaderlabLs
                 var settings = new HashSet<string>(Enum.GetNames(typeof(BuiltinShaderDefine)));
                 json.Append("{\n");
                 json.Append("  \"unity\": ").Append(Quote(Application.unityVersion)).Append(",\n");
-                json.Append("  \"probed\": ").Append(names.Count).Append(",\n");
+                // The SHADER_ names looked for, which the server takes as not defined where no measurement defines
+                // them. A SHADER_ name not looked for stays unknown, as no #if of Unity's tests it.
+                json.Append("  \"probed\": [").Append(string.Join(", ", names.Where(n => n.StartsWith("SHADER_", StringComparison.Ordinal)).Select(Quote))).Append("],\n");
                 json.Append("  \"platforms\": {");
                 bool first = true;
                 foreach (Platform platform in Platforms)

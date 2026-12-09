@@ -36,6 +36,8 @@ struct AnalyzeOptions {
   std::filesystem::path editorOverride;
   // For an include file: the programs that include it, which its #if directives are worked out in.
   std::vector<std::shared_ptr<const Analysis>> includers;
+  // The `platform` setting: whose measured defines decide the #if directives (unity/defines.hpp).
+  std::string platform = "d3d11";
 };
 struct CachedFile;
 struct Analysis {

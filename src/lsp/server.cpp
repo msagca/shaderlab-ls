@@ -311,7 +311,7 @@ void Server::dispatch(const json &message) {
       for (const auto &[uri, doc] : documents_)
         uris.push_back(uri);
     }
-    // The keywords and defines decide what the #if directives leave out, as well as what is compiled.
+    // The keywords, defines and platform decide what the #if directives leave out, as well as what is compiled.
     for (const std::string &uri : uris)
       reanalyze(uri);
     {
@@ -851,6 +851,7 @@ json Server::initialize(const json &params) {
 //   "dxcPath": "/opt/dxc/lib/libdxcompiler.so",
 //   "keywords": ["_NORMALMAP"],
 //   "defines": ["MY_DEFINE", "OTHER=2"],
+//   "platform": "vulkan-android",
 //   "diagnostics": { "compiler": "auto", "delay": 400 },
 //   "semanticTokens": true or { "shaderlab": false, "hlsl": true, "glsl": false }
 // }
@@ -912,6 +913,8 @@ void Server::applySettings(const json &settings) {
                                                                   : ShaderDefine{text.substr(0, equals), text.substr(equals + 1)});
     }
   }
+  if (settings.contains("platform") && settings["platform"].is_string())
+    checkOptions_.platform = settings["platform"].get<std::string>();
   if (settings.contains("diagnostics") && settings["diagnostics"].is_object()) {
     const json &diagnostics = settings["diagnostics"];
     if (diagnostics.contains("compiler") && diagnostics["compiler"].is_string()) {
@@ -932,7 +935,12 @@ void Server::applySettings(const json &settings) {
 }
 AnalyzeOptions Server::analyzeOptions(const std::vector<std::string> &variant) {
   std::lock_guard lock(settingsMutex_);
-  return {{variant, checkOptions_.keywords}, checkOptions_.defines, checkOptions_.editorOverride};
+  AnalyzeOptions options;
+  options.variant = {variant, checkOptions_.keywords};
+  options.defines = checkOptions_.defines;
+  options.editorOverride = checkOptions_.editorOverride;
+  options.platform = checkOptions_.platform;
+  return options;
 }
 void Server::openOrChange(const std::string &uri, int version, std::string text, std::shared_ptr<const Analysis> basis) {
   std::vector<std::string> variant;

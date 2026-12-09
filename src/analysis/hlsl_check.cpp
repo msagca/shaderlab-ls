@@ -8,6 +8,7 @@
 #include <map>
 #include <set>
 #include <shaderlab/reference.hpp>
+#include <unity/defines.hpp>
 #include <unity/project.hpp>
 namespace fs = std::filesystem;
 namespace sls {
@@ -166,12 +167,36 @@ namespace {
       for (const CompilerMessage &message : result.messages)
         map(message, result, 0, nullptr);
     }
+    // What every stage of a compile at `target` defines: the platform's defines as measured in Unity, or Direct3D 11's
+    // own two without a table that has the platform; then the target, the Unity version and the `defines` setting, which
+    // win over the table.
     std::vector<ShaderDefine> baseDefines(int target) const {
-      std::vector<ShaderDefine> defines{{"SHADER_API_D3D11", "1"}, {"SHADER_API_DESKTOP", "1"}, {"SHADER_TARGET", std::to_string(target)}};
+      DefineMap defines;
+      if (auto unity = unityDefines(project_->editorVersion(), options_.platform, target))
+        defines = unity->compile;
+      else if (options_.platform == "d3d11")
+        defines = {{"SHADER_API_D3D11", "1"}, {"SHADER_API_DESKTOP", "1"}};
+      defines["SHADER_TARGET"] = std::to_string(target);
       if (project_->versionMacro() > 0)
-        defines.push_back({"UNITY_VERSION", std::to_string(project_->versionMacro())});
-      defines.insert(defines.end(), options_.defines.begin(), options_.defines.end());
-      return defines;
+        defines["UNITY_VERSION"] = std::to_string(project_->versionMacro());
+      for (const ShaderDefine &define : options_.defines)
+        defines[define.name] = define.value;
+      std::vector<ShaderDefine> result;
+      for (const auto &[name, value] : defines)
+        result.push_back({name, value});
+      return result;
+    }
+    // What a stage adds on the platform, as measured: SHADER_STAGE_VERTEX and the like.
+    std::vector<ShaderDefine> stagePart(const Stage &stage, int target) const {
+      DefineMap defines{{stage.define, "1"}};
+      if (auto unity = unityDefines(project_->editorVersion(), options_.platform, target)) {
+        if (auto part = unity->stages.find(stage.prefix); part != unity->stages.end())
+          defines.insert(part->second.begin(), part->second.end());
+      }
+      std::vector<ShaderDefine> result;
+      for (const auto &[name, value] : defines)
+        result.push_back({name, value});
+      return result;
     }
     Span anchorFor(size_t unit) const {
       if (a_.kind == DocumentKind::ShaderLab)
@@ -200,11 +225,16 @@ namespace {
           return std::find(names.begin(), names.end(), arg.text) != names.end();
         });
       };
+      // The names a renderer list gives the platform; dx11 is d3d11's old name.
+      std::string renderer = rendererOf(options_.platform);
+      auto listsPlatform = [&](const HlslPragma &pragma) {
+        return renderer == "d3d11" ? has(pragma, {"d3d11", "dx11"}) : has(pragma, {renderer});
+      };
       for (const HlslPragma *pragma : pragmas) {
         const std::string &name = pragma->name;
-        if (name == "only_renderers" && !has(*pragma, {"d3d11", "dx11"}))
+        if (name == "only_renderers" && !listsPlatform(*pragma))
           return;
-        if (name == "exclude_renderers" && has(*pragma, {"d3d11", "dx11"}))
+        if (name == "exclude_renderers" && listsPlatform(*pragma))
           return;
         if (name == "surface")
           surface = true;
@@ -285,7 +315,10 @@ namespace {
         if (cancelled_())
           return;
         std::vector<ShaderDefine> stageDefines = defines;
-        stageDefines.push_back({stage.define, "1"});
+        for (const ShaderDefine &define : stagePart(stage, target)) {
+          if (std::none_of(defines.begin(), defines.end(), [&](const ShaderDefine &d) { return d.name == define.name; }))
+            stageDefines.push_back(define);
+        }
         bool sm5 = target >= 45 || requiresSm5 || stage.prefix == "hs" || stage.prefix == "ds" || stage.prefix == "cs";
         std::string profile = compiler_->profile(stage.prefix, rayQuery ? 65 : sm5 ? 50
                                                                                    : 40);

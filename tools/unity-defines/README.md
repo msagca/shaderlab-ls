@@ -32,7 +32,8 @@ the editor's `CGIncludes` and the project's packages. Each pass is preprocessed 
 `ShaderData.Pass.PreprocessVariant`, with no keywords enabled, and what survives says which names Unity defines there
 and to what.
 
-Each platform's entry in the file has:
+`probed` lists the `SHADER_` names it looked for. shaderlab-ls takes those as not defined wherever no measurement
+defines them, and a `SHADER_` name not looked for as not known either way. Each platform's entry in the file has:
 
 | Key | What |
 | --- | --- |

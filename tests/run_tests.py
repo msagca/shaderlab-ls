@@ -1748,6 +1748,113 @@ def main():
     server.proc.wait(timeout=10)
     upgrade_dir.cleanup()
 
+    print("measured defines")
+    measured_dir = tempfile.TemporaryDirectory()
+    measured_root = pathlib.Path(measured_dir.name).resolve()
+
+    def platform_entry(base, high_target=None):
+        return {"compiler": "-", "buildTarget": "-", "base": base,
+                "targets": {"2.5": {"SHADER_TARGET": "25"}, "4.5": dict({"SHADER_TARGET": "45"}, **(high_target or {}))},
+                "stages": {"vertex": {"SHADER_STAGE_VERTEX": "1"}, "fragment": {"SHADER_STAGE_FRAGMENT": "1"}},
+                "settings": {"UNITY_COLORSPACE_GAMMA": "1"}}
+    probed = ["SHADER_API_D3D11", "SHADER_API_DX11", "SHADER_API_MOBILE", "SHADER_API_VULKAN", "SHADER_AVAILABLE_COMPUTE",
+              "SHADER_STAGE_VERTEX"]
+    tables = measured_root / "tables"
+    tables.mkdir()
+    for version, dx11 in (("6000.0.30f1", True), ("2022.3.50f1", False)):
+        d3d11 = {"SHADER_API_D3D11": "1", "SHADER_API_DESKTOP": "1"}
+        if dx11:
+            d3d11["SHADER_API_DX11"] = "1"
+        (tables / (version[:6] + ".json")).write_text(json.dumps({"unity": version, "probed": probed, "platforms": {
+            "d3d11": platform_entry(d3d11, {"SHADER_AVAILABLE_COMPUTE": "1"}),
+            "vulkan-android": platform_entry({"SHADER_API_VULKAN": "1", "SHADER_API_MOBILE": "1"}),
+        }}), encoding="utf-8")
+    measured_shader = "\n".join([
+        'Shader "M" { SubShader { Pass { HLSLPROGRAM',
+        "#ifdef SHADER_API_DX11",
+        "float dx11;",
+        "#endif",
+        "#ifdef SHADER_API_MOBILE",
+        "float mobile;",
+        "#endif",
+        "#ifdef SHADER_AVAILABLE_COMPUTE",
+        "float compute;",
+        "#endif",
+        "#ifdef SHADER_API_NOT_PROBED",
+        "float notProbed;",
+        "#endif",
+        "#ifdef SHADER_STAGE_VERTEX",
+        "float vertexOnly;",
+        "#endif",
+        "#ifndef SHADER_API_VULKAN",
+        "float notVulkan;",
+        "#endif",
+        "ENDHLSL } } }",
+    ])
+    measured_docs = {}
+    for name, version in (("exact", "6000.0.1f1"), ("older", "2022.3.0f1"), ("unmeasured", "2023.1.0f1"), ("none", None)):
+        project = measured_root / name
+        (project / "Assets").mkdir(parents=True)
+        if version:
+            (project / "ProjectSettings").mkdir()
+            (project / "ProjectSettings" / "ProjectVersion.txt").write_text(f"m_EditorVersion: {version}\n", encoding="utf-8")
+        (project / "Assets" / "M.shader").write_text(measured_shader, encoding="utf-8", newline="\n")
+        measured_docs[name] = project / "Assets" / "M.shader"
+    server = Client(exe, {"SHADERLAB_LS_DEFINES_DIR": str(tables)})
+    server.request("initialize", {"processId": None, "rootUri": uri_for(measured_root), "capabilities": {},
+                                  "initializationOptions": {"diagnostics": {"compiler": "none"}, "indexCache": False}})
+    server.notify("initialized", {})
+
+    opened = []
+
+    # Each check opens a document of its own, so that one closed before can't answer with its last diagnostics.
+    def measured_faded(name, text=measured_shader):
+        opened.append(name)
+        uri = uri_for(measured_docs[name].with_name(f"M{len(opened)}.shader"))
+        server.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "shaderlab", "version": 1, "text": text}})
+        return [x["range"]["start"]["line"] for x in server.diagnostics(uri, 1) if x.get("tags") == [1]]
+
+    faded = measured_faded("exact")
+    check(faded == [5, 8], "Direct3D 11's measured defines fade what it never defines and nothing it may, a name never "
+          "measured or one stage's define: " + str(faded))
+    faded = measured_faded("exact", measured_shader.replace("HLSLPROGRAM", "HLSLPROGRAM\n#pragma target 4.5", 1))
+    check(faded == [6], "a higher target gets what the table measured for it: " + str(faded))
+    faded = measured_faded("older")
+    check(faded == [2, 5, 8], "the table of the project's own Unity version is used: " + str(faded))
+    faded = measured_faded("unmeasured")
+    check(faded == [5, 8], "a version with no table gets the newest, with what the tables disagree on unknown: " + str(faded))
+    faded = measured_faded("none")
+    check(faded == [5, 8], "and so does a file in no Unity project: " + str(faded))
+    server.notify("workspace/didChangeConfiguration", {"settings": {"platform": "vulkan-android", "defines": ["SHADER_API_DX11"]}})
+    faded = measured_faded("exact")
+    check(faded == [8, 17], "the platform setting picks another platform's defines, and the defines setting wins over them: " + str(faded))
+    server.notify("workspace/didChangeConfiguration", {"settings": {"platform": "metal-ios", "defines": []}})
+    faded = measured_faded("exact")
+    check(faded == [], "a platform no table has leaves Unity's names unknown: " + str(faded))
+    if compiler:
+        server.notify("workspace/didChangeConfiguration", {"settings": {"platform": "d3d11", "diagnostics": {"compiler": "auto"}}})
+        compiled_uri = uri_for(measured_docs["exact"].with_name("Compiled.shader"))
+        server.notify("textDocument/didOpen", {"textDocument": {"uri": compiled_uri, "languageId": "shaderlab", "version": 1, "text": "\n".join([
+            'Shader "C" { SubShader { Pass { HLSLPROGRAM',
+            "#pragma vertex vert",
+            "#pragma fragment frag",
+            "#ifndef SHADER_API_DX11",
+            "#error no table define",
+            "#endif",
+            "float4 vert() : SV_POSITION { return 0; }",
+            "float4 frag() : SV_Target { return 0; }",
+            "ENDHLSL } } }",
+        ])}})
+        found = diags(server, compiled_uri)
+        check(not any("no table define" in x["message"] for x in found), "the compile gets the platform's measured defines: " +
+              "; ".join(x["message"] for x in found))
+    else:
+        skip("the compile gets the platform's measured defines")
+    server.request("shutdown", None)
+    server.notify("exit", None)
+    server.proc.wait(timeout=10)
+    measured_dir.cleanup()
+
     print("malformed input")
     server = Client(exe)
     try:

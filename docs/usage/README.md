@@ -72,6 +72,7 @@ key):
 | `unityEditorPath` | auto | Unity install to take built-in includes and packages from. |
 | `keywords` | `[]` | Shader keywords to treat as enabled when compiling. |
 | `defines` | `[]` | Extra macros for every compile, as `NAME` or `NAME=VALUE`. |
+| `platform` | `d3d11` | The platform whose macros decide which `#if` branches are compiled and which a compile sees: `d3d11`, `d3d12`, `vulkan-windows`, `vulkan-linux`, `vulkan-android`, `glcore-windows`, `glcore-linux`, `gles3-android`, `gles3-web`, `metal-macos`, `metal-ios` or `webgpu-web`. The macros come from tables measured in Unity and built into the server, one for each Unity version (the project's, or the newest when there is none for it). A platform no table has leaves Unity's `SHADER_API_*` names unknown, so no code under them is dimmed. |
 | `diagnostics.compiler` | `auto` | `auto`, `fxc`, `dxc` or `none`. |
 | `diagnostics.delay` | `400` | Milliseconds to wait after an edit before compiling. |
 | `indexCache` | `true` | Where the index is saved between sessions: `true` for the user's cache folder, `false` for nowhere, or a folder. |

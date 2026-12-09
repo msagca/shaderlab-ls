@@ -11,6 +11,7 @@
 #include <mutex>
 #include <shaderlab/parser.hpp>
 #include <shaderlab/reference.hpp>
+#include <unity/defines.hpp>
 #include <unity/project.hpp>
 namespace fs = std::filesystem;
 namespace sls {
@@ -156,9 +157,9 @@ namespace {
     }
     return 0;
   }
-  // What the compile of unit `u` defines before its code: Direct3D 11, the target, the Unity version, the `defines`
-  // setting and the variant's keywords. A name only an include file or Unity itself might define is not known either
-  // way.
+  // What the compile of unit `u` defines before its code: the platform's defines, the target, the Unity version, the
+  // `defines` setting and the variant's keywords. A name only an include file or Unity itself might define is not known
+  // either way.
   MacroState unitState(const Analysis &a, size_t u, const AnalyzeOptions &options, const VariantChoice &variant, std::function<bool(std::string_view)> elsewhere) {
     bool program = a.kind == DocumentKind::Compute || a.isProgram(u);
     MacroState state;
@@ -209,18 +210,30 @@ namespace {
         }
       }
     }
-    state.defined["SHADER_API_D3D11"] = 1;
-    state.defined["SHADER_API_DESKTOP"] = 1;
+    // What Unity defines on the platform, as measured in Unity. Without a table that has the platform, Direct3D 11's two
+    // that are certain, and definedElsewhere leaves the rest of Unity's names unknown.
+    if (auto unity = unityDefines(project->editorVersion(), options.platform, program ? target : 0)) {
+      for (const auto &[name, value] : unity->defined)
+        state.defined[name] = defineValue(value);
+      state.unknown.insert(unity->unknown.begin(), unity->unknown.end());
+      state.undefined.insert(unity->undefined.begin(), unity->undefined.end());
+    } else if (options.platform == "d3d11") {
+      state.defined["SHADER_API_D3D11"] = 1;
+      state.defined["SHADER_API_DESKTOP"] = 1;
+    }
     // An include block's target is each program's, which may raise it.
     if (program)
       state.defined["SHADER_TARGET"] = target;
     else
       state.unknown.insert("SHADER_TARGET");
-    int versionMacro = UnityProject::forFile(a.path, options.editorOverride)->versionMacro();
-    if (versionMacro > 0)
-      state.defined["UNITY_VERSION"] = versionMacro;
-    for (const ShaderDefine &define : options.defines)
+    if (project->versionMacro() > 0)
+      state.defined["UNITY_VERSION"] = project->versionMacro();
+    // The `defines` setting says what is defined, whatever the table says.
+    for (const ShaderDefine &define : options.defines) {
       state.defined[define.name] = defineValue(define.value);
+      state.unknown.erase(define.name);
+      state.undefined.erase(define.name);
+    }
     return state;
   }
   // Names Unity or an include file of `a` may define, which a condition can't be sure of either way. Unity defines

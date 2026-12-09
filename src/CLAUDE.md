@@ -31,7 +31,7 @@ Never mix them up.
 | `hlsl/` | Error-tolerant HLSL lexer and `scanHlsl` (declarations, pragmas, includes; no preprocessing), `localBindings` for block scopes, and the `builtins.cpp` tables of keywords, types, intrinsics and methods. |
 | `analysis/` | `analyze()`, `#pragma` and entry point checks, include resolution (`includedFiles`), `conditionals` (three-valued `#if` evaluation), `variant` (keyword choice), and `hlsl_check` (compiling with FXC or DXC and mapping messages back). |
 | `compiler/` | `HlslCompiler` with FXC (`d3dcompiler_47.dll`, Windows) and DXC (loaded at run time), plus their message parsers. |
-| `unity/` | `UnityProject`: finding the project and editor, `UNITY_VERSION`, and resolving package includes. |
+| `unity/` | `UnityProject`: finding the project and editor, `UNITY_VERSION`, and resolving package includes. `unityDefines`: the macros Unity defines for a platform, from the tables in `unity/defines/`, measured by `tools/unity-defines` and compiled in by CMake. |
 | `index/` | `Index`, the background workspace index (declarations, includes, includers), cached to disk between sessions. |
 | `format/` | `formatShaderLab` lays out ShaderLab itself and hands code blocks to clang-format (`style.cpp` runs it and resolves the style). `diff.cpp` turns a result into minimal edits. |
 | `lsp/` | Transport, server, `Workspace`, and the features. See `lsp/CLAUDE.md`. |

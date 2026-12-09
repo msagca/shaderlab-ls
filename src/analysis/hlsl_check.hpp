@@ -19,6 +19,7 @@ struct CheckOptions {
   std::vector<std::string> keywords; // shader keywords to treat as enabled
   std::vector<std::string> variant; // the document's own choice of keywords, before `keywords`
   std::vector<ShaderDefine> defines; // extra macros for every compile
+  std::string platform = "d3d11"; // whose measured defines a compile gets (unity/defines.hpp)
   // Compile an include file (.hlsl, .cginc) on its own, with a stub entry point, which reports names it takes from
   // its includers as undeclared. Otherwise an include file is only preprocessed.
   bool compileIncludeFiles = false;

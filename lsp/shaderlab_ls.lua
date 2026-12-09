@@ -75,6 +75,7 @@ return {
     -- dxcPath = '/opt/dxc/lib/libdxcompiler.so',  -- DXC, before the Unity editor's and the system's
     -- keywords = { '_NORMALMAP' },       -- shader keywords to treat as enabled
     -- defines = { 'MY_DEFINE=1' },       -- extra macros for every compile
+    -- platform = 'd3d11',                -- whose macros decide #if and compiles: 'vulkan-android', 'metal-ios', ...
     diagnostics = { compiler = 'auto', delay = 400 },  -- compiler: 'auto', 'fxc', 'dxc' or 'none'
     -- indexCache = true,                 -- where the index is saved between sessions: true, false or a folder
     -- semanticTokens = true,             -- by default, for the languages no tree-sitter parser is installed for
