@@ -1819,6 +1819,15 @@ def main():
           "measured or one stage's define: " + str(faded))
     faded = measured_faded("exact", measured_shader.replace("HLSLPROGRAM", "HLSLPROGRAM\n#pragma target 4.5", 1))
     check(faded == [6], "a higher target gets what the table measured for it: " + str(faded))
+    faded = measured_faded("exact", "\n".join([
+        'Shader "T" { SubShader { Pass { HLSLPROGRAM',
+        "#pragma target 5.0",
+        "#if SHADER_TARGET >= 50",
+        "float fifty;",
+        "#endif",
+        "ENDHLSL } } }",
+    ]))
+    check(faded == [3], "SHADER_TARGET is the table's, which Unity caps below the pragma's: " + str(faded))
     faded = measured_faded("older")
     check(faded == [2, 5, 8], "the table of the project's own Unity version is used: " + str(faded))
     faded = measured_faded("unmeasured")

@@ -168,15 +168,16 @@ namespace {
         map(message, result, 0, nullptr);
     }
     // What every stage of a compile at `target` defines: the platform's defines as measured in Unity, or Direct3D 11's
-    // own two without a table that has the platform; then the target, the Unity version and the `defines` setting, which
-    // win over the table.
+    // own two without a table that has the platform; then the target where the table has none, the Unity version and the
+    // `defines` setting, which win over the table.
     std::vector<ShaderDefine> baseDefines(int target) const {
       DefineMap defines;
       if (auto unity = unityDefines(project_->editorVersion(), options_.platform, target))
         defines = unity->compile;
       else if (options_.platform == "d3d11")
         defines = {{"SHADER_API_D3D11", "1"}, {"SHADER_API_DESKTOP", "1"}};
-      defines["SHADER_TARGET"] = std::to_string(target);
+      // The table's SHADER_TARGET wins over the pragma's: Unity gives 35 for 4.0 and 45 for 5.0.
+      defines.try_emplace("SHADER_TARGET", std::to_string(target));
       if (project_->versionMacro() > 0)
         defines["UNITY_VERSION"] = std::to_string(project_->versionMacro());
       for (const ShaderDefine &define : options_.defines)

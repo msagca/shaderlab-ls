@@ -221,11 +221,12 @@ namespace {
       state.defined["SHADER_API_D3D11"] = 1;
       state.defined["SHADER_API_DESKTOP"] = 1;
     }
-    // An include block's target is each program's, which may raise it.
-    if (program)
-      state.defined["SHADER_TARGET"] = target;
-    else
+    // An include block's target is each program's, which may raise it. A table's SHADER_TARGET wins over the pragma's:
+    // Unity gives 35 for 4.0 and 45 for 5.0.
+    if (!program)
       state.unknown.insert("SHADER_TARGET");
+    else if (!state.defined.contains("SHADER_TARGET"))
+      state.defined["SHADER_TARGET"] = target;
     if (project->versionMacro() > 0)
       state.defined["UNITY_VERSION"] = project->versionMacro();
     // The `defines` setting says what is defined, whatever the table says.
