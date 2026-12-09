@@ -2587,8 +2587,8 @@ json signatureHelp(const Analysis &a, size_t offset, const FeatureContext &conte
   }
   if (signatures.empty())
     return nullptr;
-  // The overload the arguments typed before the cursor choose, with room for the one it is on; where they choose
-  // none, the first overload with room for it.
+  // The overload the arguments typed choose, with room for the one the cursor is on; where they choose none, the
+  // first overload with room for it.
   size_t chosen = 0;
   for (size_t i = 0; i < signatures.size(); ++i) {
     if (signatures[i]["parameters"].size() > static_cast<size_t>(active)) {
@@ -2613,7 +2613,17 @@ json signatureHelp(const Analysis &a, size_t offset, const FeatureContext &conte
     }
     TypeResolver resolver(a, *unit, context);
     if (typed.size() == static_cast<size_t>(active)) {
-      if (auto choice = resolver.choose(name, functions, resolver.typesOf(typed), true))
+      // The argument the cursor is in counts too, once there is one, as a call that could end there; where that
+      // chooses nothing, as when the call needs more arguments, the ones before it choose.
+      std::optional<size_t> choice;
+      if (first < tokens.size()) {
+        std::vector<Span> through = typed;
+        through.push_back({tokens[first].span.begin, tokens.back().span.end});
+        choice = resolver.choose(name, functions, resolver.typesOf(through), false);
+      }
+      if (!choice)
+        choice = resolver.choose(name, functions, resolver.typesOf(typed), true);
+      if (choice)
         chosen = *choice;
     }
   }

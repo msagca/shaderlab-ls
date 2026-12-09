@@ -72,22 +72,34 @@ namespace {
       return std::nullopt;
     return TypeRef{l >= r ? left.scalar : right.scalar, {}};
   }
-  Fit scalarFit(const Numeric &from, bool literal, const Numeric &to) {
+  // The size of a scalar of each kind, for what narrows and widens: bool has none.
+  int sizeOf(Scalar kind) {
+    return kind == Scalar::Half ? 16 : kind == Scalar::Double ? 64
+                                     : kind == Scalar::Bool   ? 0
+                                                              : 32;
+  }
+  // What turning the scalar of `from` into that of `to` costs: see Fit.
+  unsigned scalarFit(const Numeric &from, bool literal, const Numeric &to) {
     if (from.scalar == to.scalar)
       return Fit::Exact;
     Scalar f = kindOf(from.scalar), t = kindOf(to.scalar);
     if (f == Scalar::Other || t == Scalar::Other)
       return Fit::Unknown;
-    if (literal) {
-      if (f == Scalar::Int)
-        return t == Scalar::Int ? Fit::Exact : t == Scalar::Uint ? Fit::Promotion
-                                                                 : Fit::Conversion;
-      return t == Scalar::Half || t == Scalar::Double ? Fit::Promotion : Fit::Conversion;
+    auto family = [](Scalar kind) { return kind == Scalar::Bool ? 0 : kind == Scalar::Int || kind == Scalar::Uint ? 1
+                                                                                                                  : 2; };
+    unsigned cost = 0;
+    if (family(f) != family(t)) {
+      cost |= Fit::KindChange;
+      if (!literal && f != Scalar::Bool && t != Scalar::Bool && sizeOf(t) < sizeOf(f))
+        cost |= Fit::Narrowing;
+      return cost;
     }
-    if (f == t)
-      return Fit::Promotion; // half and min16float
-    bool promotion = (f == Scalar::Half && (t == Scalar::Float || t == Scalar::Double)) || (f == Scalar::Float && t == Scalar::Double);
-    return promotion ? Fit::Promotion : Fit::Conversion;
+    if (literal)
+      return Fit::Exact;
+    if (f != t)
+      return family(f) == 1 ? Fit::SignChange : sizeOf(t) < sizeOf(f) ? Fit::Narrowing
+                                                                      : Fit::Widening;
+    return Fit::Widening; // half and min16float: the same kind, spelled two ways
   }
   bool isModifier(std::string_view word) {
     static constexpr std::string_view kModifiers[] = {"in", "out", "inout", "uniform", "const", "precise", "static", "volatile", "linear", "centroid",
@@ -202,7 +214,7 @@ std::optional<Signature> parseSignature(std::string_view text, std::string_view 
   }
   return signature;
 }
-Fit fit(const TypeRef &from, const TypeRef &to) {
+unsigned fit(const TypeRef &from, const TypeRef &to) {
   if (from.name.empty() || to.name.empty())
     return Fit::Unknown;
   auto f = numeric(from), t = numeric(to);
@@ -213,12 +225,12 @@ Fit fit(const TypeRef &from, const TypeRef &to) {
       return Fit::None;
     return Fit::Exact;
   }
-  Fit shape;
+  unsigned shape;
   if (f->matrix() || t->matrix()) {
     if (f->rows == t->rows && f->columns == t->columns)
       shape = Fit::Exact;
     else if (f->count() == 1)
-      shape = Fit::Conversion; // a scalar fills every component
+      shape = Fit::Splat; // a scalar fills every component
     else if (f->matrix() && t->matrix() && t->rows <= f->rows && t->columns <= f->columns)
       shape = Fit::Truncation;
     else
@@ -226,21 +238,21 @@ Fit fit(const TypeRef &from, const TypeRef &to) {
   } else if (f->rows == t->rows) {
     shape = Fit::Exact;
   } else if (f->rows == 1) {
-    shape = Fit::Conversion;
+    shape = Fit::Splat;
   } else if (t->rows < f->rows) {
     shape = Fit::Truncation;
   } else {
     return Fit::None;
   }
-  Fit element = scalarFit(*f, from.literal, *t);
+  unsigned element = scalarFit(*f, from.literal, *t);
   if (element == Fit::Unknown)
     return Fit::Unknown;
-  return std::max(shape, element);
+  return shape | element;
 }
 std::optional<size_t> chooseOverload(const std::vector<std::vector<Parameter>> &candidates, const std::vector<std::optional<TypeRef>> &arguments, bool more) {
   struct Viable {
     size_t index;
-    std::vector<Fit> fits;
+    std::vector<unsigned> fits;
   };
   std::vector<Viable> viable;
   size_t n = arguments.size();
@@ -252,7 +264,7 @@ std::optional<size_t> chooseOverload(const std::vector<std::vector<Parameter>> &
     Viable candidate{i, {}};
     bool passes = true;
     for (size_t j = 0; j < n && passes; ++j) {
-      Fit f = arguments[j] ? fit(*arguments[j], parameters[j].type) : Fit::Unknown;
+      unsigned f = arguments[j] ? fit(*arguments[j], parameters[j].type) : Fit::Unknown;
       passes = f != Fit::None;
       candidate.fits.push_back(f);
     }
@@ -266,7 +278,7 @@ std::optional<size_t> chooseOverload(const std::vector<std::vector<Parameter>> &
   auto beats = [&](const Viable &w, const Viable &c) {
     bool better = false;
     for (size_t j = 0; j < n; ++j) {
-      Fit fw = w.fits[j], fc = c.fits[j];
+      unsigned fw = w.fits[j], fc = c.fits[j];
       if (fw == Fit::Unknown || fc == Fit::Unknown) {
         const TypeRef &a = candidates[w.index][j].type, &b = candidates[c.index][j].type;
         if (a.name != b.name || a.element != b.element)

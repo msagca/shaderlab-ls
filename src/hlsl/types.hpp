@@ -25,17 +25,24 @@ struct Signature {
 // intrinsic's, "T lerp(T x, T y, T s)". Modifiers (in, out, inout, const, ...), semantics and array sizes are left
 // out of a parameter's type.
 std::optional<Signature> parseSignature(std::string_view text, std::string_view name);
-// How well an argument of type `from` fits a parameter of type `to`, best first, as HLSL ranks overloads: the same
-// type; a promotion of the scalar (half to float); another conversion of the scalar, or a scalar to a vector; and
-// a vector or matrix cut down to fewer components. None where the argument can't be passed, and Unknown where it
-// can't be told, as with Unity's real, which a #define makes half or float.
-enum class Fit { Exact,
-  Promotion,
-  Conversion,
-  Truncation,
-  None,
-  Unknown };
-Fit fit(const TypeRef &from, const TypeRef &to);
+// What passing an argument of type `from` for a parameter of type `to` costs, as Unity's compilers (FXC and DXC alike)
+// rank overloads, measured with tools/unity-defines in tests/unity/overloads.shader. Each part outranks all those
+// after it together, so costs compare as numbers, lowest best:
+// - Truncation: fewer components, float3 for a float.
+// - KindChange: between bool, the integers and the floating types, uint for a float.
+// - Narrowing: to a smaller type, double for a float or int for a half.
+// - SignChange: int for a uint.
+// - Widening: to a larger type of the same kind, half for a float. Under a kind change size counts only when it
+//   narrows: int fits float and double the same.
+// - Splat: a scalar for a vector or matrix.
+// An unsuffixed literal, 1 or 1.0, has no size or sign: only a change of kind costs it anything. `None` is the cost
+// where the argument can't be passed, and `Unknown` where it can't be told, as with Unity's real, which a #define
+// makes half or float.
+struct Fit {
+  static constexpr unsigned Splat = 1, Widening = 2, SignChange = 4, Narrowing = 8, KindChange = 16, Truncation = 32;
+  static constexpr unsigned Exact = 0, None = ~0u, Unknown = ~0u - 1;
+};
+unsigned fit(const TypeRef &from, const TypeRef &to);
 // The overload that `arguments` choose among `candidates`, as an index into them: the one that fits every argument at
 // least as well as each other candidate, and one argument better. An argument of unknown type decides nothing, so
 // candidates that differ in that parameter can't be told apart. Nullopt when no candidate wins. With `more`, the call

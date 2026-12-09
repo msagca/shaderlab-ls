@@ -21,8 +21,10 @@ the server nor CI ever runs Unity.
 
 4. Copy the file to `src/unity/defines/` here, replacing the one of the same minor version.
 5. Run **Tools > shaderlab-ls > Capture Test Shaders** and pick this checkout's `tests/unity` folder. It preprocesses
-   the shaders there and writes Unity's output to `tests/unity/captured/<major>.<minor>/`, which the tests compare with
-   what shaderlab-ls dims (see `tests/unity/README.md`). In batch mode:
+   the shaders there, with the `.hlsl` files there next to them for their `#include`s, and compiles those with
+   `// compile:` lines, then writes what Unity made of them to `tests/unity/captured/<major>.<minor>/`, which the
+   tests compare with what shaderlab-ls dims and which overloads it chooses (see `tests/unity/README.md`). In batch
+   mode:
 
    ```sh
    Unity -batchmode -quit -projectPath <project> -executeMethod ShaderlabLs.MeasureShaderDefines.BatchCapture -slsCaptures <checkout>/tests/unity

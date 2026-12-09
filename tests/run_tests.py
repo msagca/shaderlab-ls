@@ -1256,6 +1256,7 @@ def main():
         check(found is not None and not isinstance(found, list) and found["uri"].endswith("Lib.hlsl") and found["range"]["start"]["line"] == 1,
               "definition picks among the overloads of an included file: " + str(found))
         client.notify("textDocument/didClose", {"textDocument": {"uri": main_uri}})
+        client.request("workspace/symbol", {"query": ""})  # waits for the index to read the closed file again
 
     print("macros")
     macro_lines = [
@@ -1341,6 +1342,55 @@ def main():
         check("macro" in rename_refusal(user_at("sampler_Main", 1)), "renaming a name a macro pastes together is refused")
         check(user_faded == [], "an include that can't be found leaves what it might define unknown, without an editor: " + str(user_faded))
         client.notify("textDocument/didClose", {"textDocument": {"uri": user_uri}})
+        client.request("workspace/symbol", {"query": ""})  # waits for the index to read the closed file again
+    # The macros of included files settle #if as they would in the compile, but those of an #include that may not be
+    # compiled are not known, and after an #include of a file not found, nothing not known before is.
+    with tempfile.TemporaryDirectory() as temp:
+        folder = pathlib.Path(temp).resolve()
+        (folder / "Maybe.hlsl").write_text("#define MAYBE_LEVEL 1\n", encoding="utf-8")
+        (folder / "Opens.hlsl").write_text('#include "Nowhere.hlsl"\n', encoding="utf-8")
+        (folder / "Known.hlsl").write_text("#define KNOWN_LEVEL 1\n", encoding="utf-8")
+        walk_lines = [
+            'Shader "Walk" { SubShader { Pass {',
+            "HLSLPROGRAM",
+            "#pragma vertex v",
+            "#pragma fragment f",
+            '#include "Known.hlsl"',
+            "#ifdef UNITY_SLS_NOT_KNOWN",
+            '#include "Maybe.hlsl"',
+            "#endif",
+            "#if KNOWN_LEVEL == 0",
+            "float knownOff;",
+            "#endif",
+            "#ifdef MAYBE_LEVEL",
+            "float maybeOn;",
+            "#endif",
+            "#ifndef MAYBE_LEVEL",
+            "float maybeOff;",
+            "#endif",
+            "#ifdef LATER_NAME",
+            "float laterBefore;",
+            "#endif",
+            '#include "Opens.hlsl"',
+            "#ifdef LATER_NAME",
+            "float laterAfter;",
+            "#endif",
+            "float4 v() : SV_POSITION { return 0; }",
+            "half4 f() : SV_Target { return 0; }",
+            "ENDHLSL",
+            "} } }",
+        ]
+        (folder / "Walk.shader").write_text("\n".join(walk_lines) + "\n", encoding="utf-8")
+        walk_uri = open_doc(client, folder / "Walk.shader")
+        walk_faded = {walk_lines[line] for x in diags(client, walk_uri) if x.get("tags") == [1]
+                      for line in range(x["range"]["start"]["line"], x["range"]["end"]["line"] + 1)}
+        check("float knownOff;" in walk_faded, "#if reads the macros of an included file: " + str(walk_faded))
+        check("float maybeOn;" not in walk_faded and "float maybeOff;" not in walk_faded,
+              "what an #include that may not be compiled defines is not known: " + str(walk_faded))
+        check("float laterBefore;" in walk_faded and "float laterAfter;" not in walk_faded,
+              "after an #include of a file not found, a name not known before is not known: " + str(walk_faded))
+        client.notify("textDocument/didClose", {"textDocument": {"uri": walk_uri}})
+        client.request("workspace/symbol", {"query": ""})  # waits for the index to read the closed file again
 
     print("references / highlights / rename")
     refs_source = "\n".join([
@@ -2148,6 +2198,9 @@ def main():
         (project / "Assets").mkdir()
         (project / "ProjectSettings").mkdir()
         (project / "ProjectSettings" / "ProjectVersion.txt").write_text(f"m_EditorVersion: {data['unity']}\n", encoding="utf-8")
+        # The files the shaders include, where an #include of one by its name finds it, as in the capture.
+        for include in unity_dir.glob("*.hlsl"):
+            shutil.copy(include, project / "Assets" / include.name)
         server = Client(exe)
         server.request("initialize", {"processId": None, "rootUri": uri_for(project), "capabilities": {},
                                       "initializationOptions": {"diagnostics": {"compiler": "none"}, "indexCache": False}})
@@ -2174,6 +2227,44 @@ def main():
                         wrong.append(found.group(0) + " is not dimmed but Unity leaves it out")
             check(not wrong, f"Unity {data['unity']} agrees on {fixture.name} for {platform}" +
                   (" with " + " ".join(keywords) if keywords else "") + ": " + "; ".join(wrong))
+        # Which overload each sls_o_ line's call chooses, by the struct Unity's compiler names in its error, or none
+        # where it calls the call ambiguous. A line the passes, compiled with different compilers, disagree on says
+        # nothing.
+        chosen = {}
+        for entry in data.get("compiles", []):
+            if "line" not in entry:
+                continue
+            text = " ".join(m["message"] for m in entry["messages"] if m["severity"] == "Error")
+            found = re.search(r"struct (\w+)' to", text)
+            answer = found.group(1) if found else "ambiguous" if "ambiguous" in text else None
+            chosen.setdefault(entry["line"], set()).add(answer)
+        if chosen:
+            server.notify("workspace/didChangeConfiguration", {"settings": {"platform": "d3d11", "keywords": []}})
+            uri = uri_for(project / "Assets" / f"{fixture.stem}.shader")
+            server.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "shaderlab", "version": 1,
+                                                                    "text": "\n".join(fixture_lines) + "\n"}})
+            server.diagnostics(uri, 1)
+        for line, answers in sorted(chosen.items()):
+            answer = next(iter(answers))
+            text = fixture_lines[line - 1]
+            call = re.search(r"= (\w+)\(", text)
+            if len(answers) != 1 or answer is None or not call:
+                continue
+            at = {"textDocument": {"uri": uri}, "position": {"line": line - 1, "character": call.start(1) + 1}}
+            found = server.request("textDocument/definition", at)
+            # With every argument typed: at the call's closing parenthesis, the last on the line.
+            helped = server.request("textDocument/signatureHelp", {**at, "position": {"line": line - 1, "character": text.rindex(")")}})
+            label = helped["signatures"][helped["activeSignature"]]["label"] if helped and helped.get("signatures") else ""
+            if answer == "ambiguous":
+                check(isinstance(found, list) and len(found) >= 2,
+                      f"Unity {data['unity']} finds {text.strip()} ambiguous, and definition goes to every overload: {found}")
+            else:
+                target = found if not isinstance(found, list) else (found[0] if len(found) == 1 else None)
+                landed = fixture_lines[target["range"]["start"]["line"]] if target else ""
+                check(f"{answer} {call.group(1)}(" in landed,
+                      f"Unity {data['unity']} chooses {answer} for {text.strip()}, and so does definition: {landed.strip() or found}")
+                check(label.startswith(answer + " "),
+                      f"Unity {data['unity']} chooses {answer} for {text.strip()}, and so does signature help: {label}")
         server.request("shutdown", None)
         server.notify("exit", None)
         server.proc.wait(timeout=10)
