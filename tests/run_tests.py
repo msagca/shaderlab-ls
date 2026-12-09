@@ -1767,7 +1767,8 @@ def main():
             d3d11["SHADER_API_DX11"] = "1"
         d3d11_entry = platform_entry(d3d11, {"SHADER_AVAILABLE_COMPUTE": "1"})
         if dx11:
-            d3d11_entry.update({"pragmaTargets": {"geometry": "4.5"}, "keywordTargets": {"INSTANCING_ON": "4.5"},
+            d3d11_entry.update({"stageTargets": {"geometry": {"2.5": {"SHADER_TARGET": "40"}, "4.5": {"SHADER_TARGET": "50"}}},
+                                "keywordTargets": {"INSTANCING_ON": "4.5"},
                                 "compute": {"SHADER_API_D3D11": "1", "SHADER_STAGE_COMPUTE": "1", "SHADER_TARGET": "50"}})
         shortcuts = {"multi_compile_fog": ["FOG_EXP", "FOG_LINEAR"], "multi_compile_instancing": ["INSTANCING_ON"]} if dx11 else {}
         (tables / (version[:6] + ".json")).write_text(json.dumps({"unity": version, "probed": probed, "shortcuts": shortcuts, "platforms": {
@@ -1871,8 +1872,11 @@ def main():
     server.notify("workspace/didChangeConfiguration", {"settings": {"keywords": []}})
     faded = measured_faded("exact", raised_shader.replace("#pragma multi_compile _ INSTANCING_ON", "#pragma multi_compile_instancing"))
     check(faded == [], "a raise the variant may or may not have leaves SHADER_TARGET unknown: " + str(faded))
-    faded = measured_faded("exact", raised_shader.replace("#pragma multi_compile _ INSTANCING_ON", "#pragma geometry geom"))
-    check(faded == [], "a geometry stage raises the target as measured: " + str(faded))
+    geometry_shader = program("#pragma geometry geom", "#if SHADER_TARGET == 40", "float geometry40;", "#endif")
+    faded = measured_faded("exact", geometry_shader)
+    check(faded == [], "a pass with a geometry stage gets what the table measured for one: " + str(faded))
+    faded = measured_faded("exact", geometry_shader.replace("#pragma geometry geom", ""))
+    check(faded == [3], "and one without gets the plain target's: " + str(faded))
     keyword_target_shader = program(
         "#pragma multi_compile _ FOO",
         "#pragma target 4.5 FOO",
@@ -1965,7 +1969,13 @@ def main():
         fixture_lines = fixture.read_text(encoding="utf-8").splitlines()
         groups = {}
         for entry in data["captures"]:
-            groups.setdefault((entry["platform"], tuple(entry["keywords"])), []).append(entry["code"])
+            groups.setdefault((entry["platform"], tuple(entry["keywords"])), []).append(entry)
+        # The pass of each line, by its HLSLPROGRAM: a pass Unity gave no output for, such as one with a geometry stage
+        # on Metal, says nothing about its markers.
+        pass_of, passes = [], -1
+        for text in fixture_lines:
+            passes += text.strip() == "HLSLPROGRAM"
+            pass_of.append(passes)
         capture_dir = tempfile.TemporaryDirectory()
         project = pathlib.Path(capture_dir.name).resolve()
         (project / "Assets").mkdir()
@@ -1975,7 +1985,9 @@ def main():
         server.request("initialize", {"processId": None, "rootUri": uri_for(project), "capabilities": {},
                                       "initializationOptions": {"diagnostics": {"compiler": "none"}, "indexCache": False}})
         server.notify("initialized", {})
-        for n, ((platform, keywords), codes) in enumerate(sorted(groups.items())):
+        for n, ((platform, keywords), entries) in enumerate(sorted(groups.items())):
+            codes = [entry["code"] for entry in entries]
+            captured_passes = {entry["pass"] for entry in entries}
             server.notify("workspace/didChangeConfiguration", {"settings": {"platform": platform, "keywords": list(keywords)}})
             uri = uri_for(project / "Assets" / f"{fixture.stem}{n}.shader")
             server.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "shaderlab", "version": 1,
@@ -1984,6 +1996,8 @@ def main():
                       if x.get("tags") == [1] and x["message"].startswith("Not compiled")]
             wrong = []
             for line, text in enumerate(fixture_lines):
+                if pass_of[line] not in captured_passes:
+                    continue
                 for found in marker.finditer(text):
                     kept = any(re.search(r"\b" + found.group(0) + r"\b", code) for code in codes)
                     faded = any(start <= line <= end for start, end in dimmed)

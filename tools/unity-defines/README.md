@@ -57,7 +57,7 @@ Each platform's entry in the file has:
 | `base` | What every target and stage defines. |
 | `targets` | What each `#pragma target` adds, `SHADER_TARGET` included. Unity caps it: 4.0 gives 35, and 4.6 and 5.0 give 45. |
 | `stages` | What each stage measured adds, its `SHADER_STAGE_` names included. Geometry, hull and domain are measured in a pass at target 5.0 that has all three. |
-| `pragmaTargets` | The target a `geometry`, `hull` or `domain` pragma raises a pass at target 2.0 to, where it does. |
+| `stageTargets` | For each set of extra stages (`geometry`, `tessellation` for hull and domain, `geometry+tessellation`), what each `#pragma target` adds to the vertex stage of a pass with them, in place of `targets`. They raise `SHADER_TARGET` to values no plain target has: 40 with a geometry stage, 46 with hull and domain, 50 with all three. |
 | `keywordTargets` | The target a keyword (`INSTANCING_ON`, the stereo keywords, ...) raises a pass at target 2.0 to, in the variants that have it. |
 | `compute` | What a compute shader gets, measured only on the platforms the editor compiles compute shaders for (its own graphics APIs on the active build target). |
 | `settings` | Defines that come from the project's settings (the `BuiltinShaderDefine` names: color space, lightmap encoding, ...). Another project may differ, so shaderlab-ls never treats them as known in `#if`. `SHADER_API_DESKTOP` and `SHADER_API_MOBILE` are in that list too, but the build target decides them, so they are measured with the platform. |
@@ -76,3 +76,9 @@ answer. For each name it looked for, a macro is 1 where the name is defined and 
 run of names, pasted onto an identifier the kernel never declares, come back in an "undeclared identifier" error. A
 second kernel pastes the value of each name that is defined. A compiler that stops at its first error answers one run
 per compile, so the runs not answered yet are compiled again until every one is.
+
+Unity may compile a compute shader only when it is used, so the probe imports it synchronously, finds its kernels
+and dispatches them, then reads the errors from `ShaderUtil.GetComputeShaderMessages` and from the console, where a
+line ends with the platform it was compiled for, such as `(on d3d11)`. If neither has an error, the probe warns with
+what the console said and the table gets no `compute`: shaderlab-ls then gives a compute shader the platform's `base`
+and leaves what a target adds, and the stage names, unknown.

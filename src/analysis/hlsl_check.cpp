@@ -172,7 +172,7 @@ namespace {
     // `defines` setting, which win over the table.
     std::vector<ShaderDefine> baseDefines(int target) const {
       DefineMap defines;
-      if (auto unity = unityDefines(project_->editorVersion(), options_.platform, target, a_.kind == DocumentKind::Compute))
+      if (auto unity = unityDefines(project_->editorVersion(), options_.platform, target, a_.kind == DocumentKind::Compute, stageSet_))
         defines = unity->compile;
       else if (options_.platform == "d3d11")
         defines = {{"SHADER_API_D3D11", "1"}, {"SHADER_API_DESKTOP", "1"}};
@@ -281,19 +281,18 @@ namespace {
         if (ref::isKeywordPragma(name) || ref::isShortcutKeywordPragma(name))
           selectKeywords(*pragma, keywordDefines, dynamicKeywords);
       }
-      // The variant's keywords and the program's stages may raise the target, as Unity does.
-      std::vector<std::string> enabled, stagePragmas;
+      // The variant's keywords may raise the target, and the program's stages change what it gives, as in Unity.
+      std::vector<std::string> enabled;
       for (const ShaderDefine &define : keywordDefines)
         enabled.push_back(define.name);
       for (const auto &[value, keywords] : keywordTargets) {
         if (std::ranges::any_of(keywords, [&](const std::string &k) { return std::ranges::find(enabled, k) != enabled.end(); }))
           target = std::max(target, value);
       }
-      for (const Stage &stage : stages) {
-        if (stage.prefix == "gs" || stage.prefix == "hs" || stage.prefix == "ds")
-          stagePragmas.push_back(stage.prefix == "gs" ? "geometry" : stage.prefix == "hs" ? "hull" : "domain");
-      }
-      target = unityRaisedTarget(project_->editorVersion(), options_.platform, target, stagePragmas, enabled);
+      bool geometry = std::ranges::any_of(stages, [](const Stage &stage) { return stage.prefix == "gs"; });
+      bool tessellation = std::ranges::any_of(stages, [](const Stage &stage) { return stage.prefix == "hs" || stage.prefix == "ds"; });
+      stageSet_ = stageSetOf(geometry, tessellation);
+      target = unityRaisedTarget(project_->editorVersion(), options_.platform, target, enabled);
       compiler_ = choose(useDxc && !neverDxc);
       if (!compiler_)
         return;
@@ -481,6 +480,7 @@ namespace {
     std::shared_ptr<const UnityProject> project_;
     std::string docName_;
     std::string docKey_;
+    std::string_view stageSet_; // the extra stages of the program being compiled, as stageSetOf names them
     IncludeOpener opener_;
     std::set<std::string> zeroParamMacros_;
     std::map<std::string, std::shared_ptr<const std::string>> rewritten_;

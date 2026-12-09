@@ -18,8 +18,6 @@ Shader "Tests/Keywords"
             #pragma fragment frag
             #pragma multi_compile _ FOO BAR
             #pragma shader_feature BAZ
-            #pragma multi_compile_fog
-            #pragma multi_compile_instancing
             #pragma target 4.5 FOO
             #ifdef FOO
             float sls_d_foo;
@@ -36,6 +34,22 @@ Shader "Tests/Keywords"
             #else
             float sls_d_not_baz;
             #endif
+            #if SHADER_TARGET >= 45
+            float sls_d_foo_target;
+            #else
+            float sls_d_not_foo_target;
+            #endif
+            float4 vert(float4 position : POSITION) : SV_POSITION { return position; }
+            half4 frag() : SV_Target { return 0; }
+            ENDHLSL
+        }
+        Pass
+        {
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma multi_compile_fog
+            #pragma multi_compile_instancing
             #ifdef FOG_LINEAR
             float sls_u_fog_linear;
             #else
@@ -50,11 +64,6 @@ Shader "Tests/Keywords"
             float sls_u_instanced_target;
             #else
             float sls_u_not_instanced_target;
-            #endif
-            #if SHADER_TARGET >= 45
-            float sls_d_foo_target;
-            #else
-            float sls_d_not_foo_target;
             #endif
             float4 vert(float4 position : POSITION) : SV_POSITION { return position; }
             half4 frag() : SV_Target { return 0; }

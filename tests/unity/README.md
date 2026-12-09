@@ -15,4 +15,6 @@ it never runs Unity.
 
 To capture after changing a shader here or measuring a new Unity version, run **Tools > shaderlab-ls > Capture Test
 Shaders** in Unity and pick this folder: see `tools/unity-defines/README.md`. A marker's name must be unique in its
-shader, and a shader's capture lines must name platforms the table has.
+shader, a shader's capture lines must name platforms the table has, and its passes must all be in its first SubShader,
+as the test counts them by their `HLSLPROGRAM` lines. A pass Unity gave no output for, such as one with a geometry
+stage on Metal, which has none, is not checked.

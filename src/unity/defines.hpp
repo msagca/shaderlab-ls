@@ -32,13 +32,20 @@ struct UnityDefines {
 // For a compute shader (`compute`), what the table measured for compute shaders, which Unity compiles at a target of
 // its own; where it measured none, the defines at `target`, with what the target adds not known for #if.
 //
+// A pass with a geometry stage, or hull and domain ones, gets other defines at a target than one without: with a
+// geometry stage at 2.0, SHADER_TARGET is 40, where 4.0 without one gives 35. `stageSet` names the stages it has, as
+// stageSetOf gives it.
+//
 // For tests, SHADERLAB_LS_DEFINES_DIR names a folder whose .json tables are read instead of the bundled ones.
-std::optional<UnityDefines> unityDefines(std::string_view editorVersion, std::string_view platform, int target, bool compute = false);
-// The target Unity compiles a program at, from the one its #pragma target gives (`target`): a geometry, hull or domain
-// stage (`stagePragmas`: "geometry", ...) or an enabled keyword such as INSTANCING_ON (`keywords`) raises it where the
-// table of `editorVersion` measured that it does on `platform`. To a target with the same defines as the one Unity
-// raises it to, which may be lower: 3.5 for 4.0, whose defines Unity makes the same.
-int unityRaisedTarget(std::string_view editorVersion, std::string_view platform, int target, const std::vector<std::string> &stagePragmas, const std::vector<std::string> &keywords);
+std::optional<UnityDefines> unityDefines(std::string_view editorVersion, std::string_view platform, int target, bool compute = false, std::string_view stageSet = {});
+// The name of the stages beyond vertex and fragment a pass has, as the tables have it: "geometry", "tessellation" (hull
+// and domain), "geometry+tessellation" or empty.
+std::string_view stageSetOf(bool geometry, bool tessellation);
+// The target Unity compiles a program at, from the one its #pragma target gives (`target`): an enabled keyword such as
+// INSTANCING_ON (`keywords`) raises it where the table of `editorVersion` measured that it does on `platform`. To a
+// target with the same defines as the one Unity raises it to, which may be lower: 3.5 for 4.0, whose defines Unity
+// makes the same.
+int unityRaisedTarget(std::string_view editorVersion, std::string_view platform, int target, const std::vector<std::string> &keywords);
 // The keywords a #pragma shortcut such as multi_compile_fog declares, in any table; nothing when no table measured it.
 // Unity doesn't say how they group into sets, so which of them a variant has is not known.
 std::optional<std::vector<std::string>> unityShortcutKeywords(std::string_view pragma);

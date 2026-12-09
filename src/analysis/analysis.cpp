@@ -186,7 +186,7 @@ namespace {
     }
     // "#pragma target 4.5 KEYWORD ...": the target of the variants with any of the keywords.
     std::vector<std::pair<int, std::vector<std::string>>> keywordTargets;
-    std::vector<std::string> stagePragmas;
+    bool geometry = false, tessellation = false;
     bool unmeasuredShortcut = false;
     for (const HlslPragma *pragmaPointer : pragmas) {
       const HlslPragma &pragma = *pragmaPointer;
@@ -199,8 +199,8 @@ namespace {
             keywordTargets.back().second.push_back(pragma.args[i].text);
         }
       }
-      if (pragma.name == "geometry" || pragma.name == "hull" || pragma.name == "domain")
-        stagePragmas.push_back(pragma.name);
+      geometry = geometry || pragma.name == "geometry";
+      tessellation = tessellation || pragma.name == "hull" || pragma.name == "domain";
       // A shortcut's keywords are known by name only, so a variant may have any of them unless the document or the
       // `keywords` setting says.
       if (ref::isShortcutKeywordPragma(pragma.name)) {
@@ -242,8 +242,9 @@ namespace {
         }
       }
     }
-    // The target Unity compiles at: the variant's keywords and the program's stages may raise it. With keywords the
-    // variant may or may not have, `target` is the lowest it may be and `highest` the highest.
+    // The target Unity compiles at: the variant's keywords may raise it. With keywords the variant may or may not
+    // have, `target` is the lowest it may be and `highest` the highest. A geometry, hull or domain stage changes what
+    // a target gives, which the table has for each set of them.
     std::vector<std::string> on, maybe;
     for (const auto &[name, value] : state.defined)
       on.push_back(name);
@@ -256,17 +257,18 @@ namespace {
       if (std::ranges::any_of(keywords, [&](const std::string &k) { return std::ranges::find(maybe, k) != maybe.end(); }))
         highest = std::max(highest, value);
     }
-    target = unityRaisedTarget(project->editorVersion(), options.platform, target, stagePragmas, on);
-    highest = unityRaisedTarget(project->editorVersion(), options.platform, std::max(highest, target), stagePragmas, maybe);
+    target = unityRaisedTarget(project->editorVersion(), options.platform, target, on);
+    highest = unityRaisedTarget(project->editorVersion(), options.platform, std::max(highest, target), maybe);
+    std::string_view stageSet = program ? stageSetOf(geometry, tessellation) : std::string_view();
     // What Unity defines on the platform, as measured in Unity. Without a table that has the platform, Direct3D 11's two
     // that are certain, and definedElsewhere leaves the rest of Unity's names unknown.
-    if (auto unity = unityDefines(project->editorVersion(), options.platform, program ? target : 0, compute)) {
+    if (auto unity = unityDefines(project->editorVersion(), options.platform, program ? target : 0, compute, stageSet)) {
       for (const auto &[name, value] : unity->defined)
         state.defined[name] = defineValue(value);
       state.unknown.insert(unity->unknown.begin(), unity->unknown.end());
       state.undefined.insert(unity->undefined.begin(), unity->undefined.end());
       // What a raise the variant may or may not have would change is not known.
-      auto raised = program && highest != target ? unityDefines(project->editorVersion(), options.platform, highest, compute) : std::nullopt;
+      auto raised = program && highest != target ? unityDefines(project->editorVersion(), options.platform, highest, compute, stageSet) : std::nullopt;
       for (const auto &[name, value] : raised ? raised->defined : DefineMap()) {
         auto ours = unity->defined.find(name);
         if (ours == unity->defined.end() || ours->second != value) {

@@ -63,8 +63,15 @@ namespace ShaderlabLs
         // shaderlab-ls's names for #pragma target, and the value SHADER_TARGET has for each.
         static readonly string[] Targets = { "2.0", "2.5", "3.0", "3.5", "4.0", "4.5", "4.6", "5.0" };
         static readonly (string Name, ShaderType Type)[] Stages = { ("vertex", ShaderType.Vertex), ("fragment", ShaderType.Fragment) };
-        // The stages a pass may add, measured at target 5.0, which all of them run at.
+        // The stages a pass may add, and the sets of them a pass may have: each set changes what a target gives, as
+        // SHADER_TARGET is 40 with a geometry stage at 2.0 where it is 35 at 4.0 without.
         static readonly (string Name, ShaderType Type)[] MoreStages = { ("geometry", ShaderType.Geometry), ("hull", ShaderType.Hull), ("domain", ShaderType.Domain) };
+        static readonly (string Name, string Pragmas, string[] Stages)[] StageSets =
+        {
+            ("geometry", "#pragma geometry geom\n", new[] { "geometry" }),
+            ("tessellation", "#pragma hull hull\n#pragma domain domain\n", new[] { "hull", "domain" }),
+            ("geometry+tessellation", "#pragma geometry geom\n#pragma hull hull\n#pragma domain domain\n", new[] { "geometry", "hull", "domain" }),
+        };
         // Keywords that may raise a program's target in the variants that have them.
         static readonly string[] RaisingKeywords = { "INSTANCING_ON", "PROCEDURAL_INSTANCING_ON", "DOTS_INSTANCING_ON", "STEREO_INSTANCING_ON", "STEREO_MULTIVIEW_ON", "UNITY_SINGLE_PASS_STEREO" };
         // A keyword of the probe's own, to see that "#pragma target 4.5 KEYWORD" raises the target only where it is on.
@@ -77,10 +84,8 @@ namespace ShaderlabLs
             "multi_compile_shadowcaster", "multi_compile_shadowcollector",
         };
         // The probe's passes after the one per target.
-        static readonly int StagesPass = Targets.Length; // target 5.0 with geometry, hull and domain
-        static readonly int GeometryPass = Targets.Length + 1; // target 2.0 with geometry
-        static readonly int TessellationPass = Targets.Length + 2; // target 2.0 with hull and domain
-        static readonly int KeywordPasses = Targets.Length + 3; // target 2.0 with one of RaisingKeywords each
+        static readonly int StageSetPasses = Targets.Length; // each target with each of StageSets, in that order
+        static readonly int KeywordPasses = StageSetPasses + StageSets.Length * Targets.Length; // target 2.0 with one of RaisingKeywords each
         static readonly int TargetKeywordPass = KeywordPasses + RaisingKeywords.Length; // target 2.0, and 4.5 with TargetKeyword
         const string ProbeFolder = "Assets/ShaderlabLsProbe";
         [MenuItem("Tools/shaderlab-ls/Measure Shader Defines")]
@@ -127,7 +132,7 @@ namespace ShaderlabLs
             public SortedDictionary<string, string> Base, Settings;
             public SortedDictionary<string, string>[] Targets;
             public List<(string Name, SortedDictionary<string, string> Defines)> Stages = new List<(string, SortedDictionary<string, string>)>();
-            public SortedDictionary<string, string> PragmaTargets = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            public List<(string Name, SortedDictionary<string, string>[] Targets)> StageTargets = new List<(string, SortedDictionary<string, string>[])>();
             public SortedDictionary<string, string> KeywordTargets = new SortedDictionary<string, string>(StringComparer.Ordinal);
             public SortedDictionary<string, string> Compute;
         }
@@ -241,9 +246,8 @@ namespace ShaderlabLs
         static List<string> ProbePasses()
         {
             var passes = Targets.Select(target => "#pragma target " + target + "\n").ToList();
-            passes.Add("#pragma target 5.0\n#pragma geometry geom\n#pragma hull hull\n#pragma domain domain\n");
-            passes.Add("#pragma target 2.0\n#pragma geometry geom\n");
-            passes.Add("#pragma target 2.0\n#pragma hull hull\n#pragma domain domain\n");
+            foreach (var set in StageSets)
+                passes.AddRange(Targets.Select(target => "#pragma target " + target + "\n" + set.Pragmas));
             foreach (string keyword in RaisingKeywords)
                 passes.Add("#pragma target 2.0\n#pragma multi_compile _ " + keyword + "\n");
             passes.Add("#pragma target 2.0\n#pragma target 4.5 " + TargetKeyword + "\n#pragma multi_compile _ " + TargetKeyword + "\n");
@@ -403,7 +407,7 @@ namespace ShaderlabLs
             MeasureMore(platform.Name, subshader, compiler, buildTarget, settingNames, measured, shared, targets, entry, problems);
             return entry;
         }
-        // The stages beyond vertex and fragment, and the target that a geometry, hull or domain pragma or one of
+        // The stages beyond vertex and fragment, what each target gives a pass that has them, and the target one of
         // RaisingKeywords gives a program at target 2.0. Each is left out, with a warning, where Unity's answer doesn't
         // fit what the table can say.
         static void MeasureMore(string name, ShaderData.Subshader subshader, ShaderCompilerPlatform compiler, BuildTarget buildTarget, HashSet<string> settingNames,
@@ -443,38 +447,54 @@ namespace ShaderlabLs
                 else if (target != Targets[0])
                     record(target);
             }
-            // The stages pass runs at 5.0, so its vertex stage must be the plain 5.0 one, and the other stages add to that.
-            var stagesVertex = Vertex(StagesPass, new string[0], "the vertex stage of a pass with geometry, hull and domain");
+            // What each target gives a pass with each set of stages, beyond the shared defines. A set the platform
+            // can't compile, such as a geometry stage on Metal, is left out.
             int last = Targets.Length - 1;
-            if (stagesVertex != null && !stagesVertex.SequenceEqual(measured[last, 0]))
-                problems.Add(name + ": a pass with geometry, hull and domain at target 5.0 changes the vertex stage's defines, so its stages are not measured. " + Difference(stagesVertex, measured[last, 0]));
-            else if (stagesVertex != null)
+            foreach (var (set, index) in StageSets.Select((set, index) => (set, index)))
             {
-                var program = Union(shared, targets[last]);
-                foreach (var (stageName, type) in MoreStages)
+                var parts = new SortedDictionary<string, string>[Targets.Length];
+                string failure = null;
+                for (int t = 0; t < Targets.Length && failure == null; ++t)
                 {
-                    var defines = Preprocess(subshader.GetPass(StagesPass), type, new string[0], compiler, buildTarget, out string failure, ref foreign);
+                    var defines = Preprocess(subshader.GetPass(StageSetPasses + index * Targets.Length + t), ShaderType.Vertex, new string[0], compiler, buildTarget, out string error, ref foreign);
                     if (defines == null)
                     {
-                        problems.Add(name + ": the " + stageName + " stage gave " + (failure != null ? "an error: " + failure : "no code") + ", so it is not measured");
+                        failure = "at target " + Targets[t] + " gave " + (error != null ? "an error: " + error : "no code");
                         continue;
                     }
-                    var own = SplitStageNames(defines, settingNames);
-                    var missing = program.Where(d => !defines.TryGetValue(d.Key, out string value) || value != d.Value).Select(d => d.Key).ToList();
+                    SplitStageNames(defines, settingNames);
+                    var missing = shared.Where(d => !defines.TryGetValue(d.Key, out string value) || value != d.Value).Select(d => d.Key).ToList();
                     if (missing.Count > 0)
-                    {
-                        problems.Add(name + ": the " + stageName + " stage lacks defines every stage has at 5.0 (" + string.Join(", ", missing) + "), so it is not measured");
-                        continue;
-                    }
-                    entry.Stages.Add((stageName, Union(Minus(defines, program), own)));
+                        failure = "at target " + Targets[t] + " lacks shared defines (" + string.Join(", ", missing) + ")";
+                    parts[t] = Minus(defines, shared);
                 }
+                if (failure != null)
+                    problems.Add(name + ": a pass with " + set.Name + " " + failure + ", so it is not measured");
+                else
+                    entry.StageTargets.Add((set.Name, parts));
             }
-            Raise("a geometry pragma", Vertex(GeometryPass, new string[0], "a pass with a geometry pragma"), target => entry.PragmaTargets["geometry"] = target);
-            Raise("hull and domain pragmas", Vertex(TessellationPass, new string[0], "a pass with hull and domain pragmas"), target =>
+            // What a stage adds to its pass's defines at 5.0, from the largest set that has it.
+            foreach (var (stageName, type) in MoreStages)
             {
-                entry.PragmaTargets["hull"] = target;
-                entry.PragmaTargets["domain"] = target;
-            });
+                int index = Array.FindLastIndex(StageSets, set => set.Stages.Contains(stageName) && entry.StageTargets.Any(m => m.Name == set.Name));
+                if (index < 0)
+                    continue;
+                var program = Union(shared, entry.StageTargets.First(m => m.Name == StageSets[index].Name).Targets[last]);
+                var defines = Preprocess(subshader.GetPass(StageSetPasses + index * Targets.Length + last), type, new string[0], compiler, buildTarget, out string failure, ref foreign);
+                if (defines == null)
+                {
+                    problems.Add(name + ": the " + stageName + " stage gave " + (failure != null ? "an error: " + failure : "no code") + ", so it is not measured");
+                    continue;
+                }
+                var own = SplitStageNames(defines, settingNames);
+                var missing = program.Where(d => !defines.TryGetValue(d.Key, out string value) || value != d.Value).Select(d => d.Key).ToList();
+                if (missing.Count > 0)
+                {
+                    problems.Add(name + ": the " + stageName + " stage lacks defines its pass's vertex stage has (" + string.Join(", ", missing) + "), so it is not measured");
+                    continue;
+                }
+                entry.Stages.Add((stageName, Union(Minus(defines, program), own)));
+            }
             for (int k = 0; k < RaisingKeywords.Length; ++k)
             {
                 string keyword = RaisingKeywords[k];
@@ -567,14 +587,14 @@ namespace ShaderlabLs
                 var messages = CompileCompute(source.ToString(), problems);
                 if (messages == null)
                     return result;
-                firstMessage = firstMessage ?? messages.Select(m => m.message).FirstOrDefault();
+                firstMessage = firstMessage ?? messages.Select(m => m.Text).FirstOrDefault();
                 bool answered = false;
-                foreach (ShaderMessage message in messages)
+                foreach (Message message in messages)
                 {
-                    Match match = answer.Match(message.message ?? "");
+                    Match match = answer.Match(message.Text ?? "");
                     if (!match.Success)
                         continue;
-                    string platform = message.platform.ToString();
+                    string platform = message.Platform;
                     if (!bits.TryGetValue(platform, out string[] runBits))
                         bits[platform] = runBits = new string[runs];
                     int run = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
@@ -619,10 +639,10 @@ namespace ShaderlabLs
                 if (messages == null)
                     return result;
                 bool answered = false;
-                foreach (ShaderMessage message in messages)
+                foreach (Message message in messages)
                 {
-                    Match match = valueAnswer.Match(message.message ?? "");
-                    if (!match.Success || !values.TryGetValue(message.platform.ToString(), out string[] platformValues))
+                    Match match = valueAnswer.Match(message.Text ?? "");
+                    if (!match.Success || !values.TryGetValue(message.Platform, out string[] platformValues))
                         continue;
                     int i = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
                     if (i < valued.Count && platformValues[i] == null)
@@ -656,19 +676,62 @@ namespace ShaderlabLs
                 problems.Add("compute: no platform compiled the probe kernel");
             return result;
         }
-        // The errors and warnings of a compute shader with `source`; null, with a problem, when it doesn't import.
-        static ShaderMessage[] CompileCompute(string source, List<string> problems)
+        // A compiler message: its text and the compiler platform's name (D3D11, Vulkan, ...).
+        struct Message
+        {
+            public string Text, Platform;
+        }
+        // The errors and warnings of a compute shader with `source`; null, with a problem, when it doesn't import. The
+        // editor may compile a compute shader only once it is used, so the kernel is looked up and dispatched, and the
+        // errors are taken from the console as well as from the shader, where the console's say "(on d3d11)".
+        static List<Message> CompileCompute(string source, List<string> problems)
         {
             string path = ProbeFolder + "/Probe.compute";
             File.WriteAllText(path, source);
-            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
-            ComputeShader compute = AssetDatabase.LoadAssetAtPath<ComputeShader>(path);
-            if (compute == null)
+            var logged = new List<string>();
+            Application.LogCallback collect = (condition, stackTrace, type) => logged.Add(condition);
+            Application.logMessageReceived += collect;
+            ComputeShader compute;
+            try
             {
-                problems.Add("compute: the probe kernel did not import, so compute shaders are not measured");
-                return null;
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                compute = AssetDatabase.LoadAssetAtPath<ComputeShader>(path);
+                if (compute == null)
+                {
+                    problems.Add("compute: the probe kernel did not import, so compute shaders are not measured");
+                    return null;
+                }
+                try
+                {
+                    int kernel = compute.FindKernel("sls_main");
+                    compute.GetKernelThreadGroupSizes(kernel, out uint x, out uint y, out uint z);
+                    using (var buffer = new ComputeBuffer(1, sizeof(int)))
+                    {
+                        compute.SetBuffer(kernel, "sls_out", buffer);
+                        compute.Dispatch(kernel, 1, 1, 1);
+                    }
+                }
+                catch (Exception)
+                {
+                    // A kernel that doesn't compile may throw; its errors are what is wanted.
+                }
             }
-            return ShaderUtil.GetComputeShaderMessages(compute);
+            finally
+            {
+                Application.logMessageReceived -= collect;
+            }
+            var messages = ShaderUtil.GetComputeShaderMessages(compute).Select(m => new Message { Text = m.message, Platform = m.platform.ToString() }).ToList();
+            var on = new Regex(@"\(on (\w+)\)");
+            var platforms = new Dictionary<string, string> { { "d3d11", "D3D11" }, { "d3d12", "D3D12" }, { "vulkan", "Vulkan" }, { "metal", "Metal" }, { "glcore", "OpenGLCore" }, { "gles3", "GLES3x" } };
+            foreach (string text in logged)
+            {
+                Match match = on.Match(text);
+                if (match.Success && platforms.TryGetValue(match.Groups[1].Value.ToLowerInvariant(), out string platform))
+                    messages.Add(new Message { Text = text, Platform = platform });
+            }
+            if (messages.Count == 0)
+                problems.Add("compute: no message from the compiler; the console said: " + (logged.Count == 0 ? "nothing" : string.Join(" | ", logged.Take(5))));
+            return messages;
         }
         // Preprocesses each test shader in `folder` (shaderlab-ls's tests/unity) for the platforms and keywords its
         // "// capture: <platform> [KEYWORD ...]" lines name, every pass and stage, and writes Unity's output to
@@ -764,7 +827,15 @@ namespace ShaderlabLs
             for (int i = 0; i < entry.Stages.Count; ++i)
                 text.Append(i == 0 ? "\n" : ",\n").Append("        ").Append(Quote(entry.Stages[i].Name)).Append(": ").Append(Object(entry.Stages[i].Defines));
             text.Append("\n      },\n");
-            text.Append("      \"pragmaTargets\": ").Append(Object(entry.PragmaTargets)).Append(",\n");
+            text.Append("      \"stageTargets\": {");
+            for (int i = 0; i < entry.StageTargets.Count; ++i)
+            {
+                text.Append(i == 0 ? "\n" : ",\n").Append("        ").Append(Quote(entry.StageTargets[i].Name)).Append(": {");
+                for (int t = 0; t < Targets.Length; ++t)
+                    text.Append(t == 0 ? "" : ", ").Append(Quote(Targets[t])).Append(": ").Append(Object(entry.StageTargets[i].Targets[t]));
+                text.Append('}');
+            }
+            text.Append(entry.StageTargets.Count > 0 ? "\n      },\n" : "},\n");
             text.Append("      \"keywordTargets\": ").Append(Object(entry.KeywordTargets)).Append(",\n");
             if (entry.Compute != null)
                 text.Append("      \"compute\": ").Append(Object(entry.Compute)).Append(",\n");

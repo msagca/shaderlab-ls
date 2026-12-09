@@ -16,8 +16,11 @@ namespace {
     std::map<int, DefineMap> targets; // by SHADER_TARGET's value: 25 for 2.5
     std::map<std::string, DefineMap, std::less<>> stages; // by the table's stage name: vertex, fragment
     DefineMap settings;
-    // The target a geometry, hull or domain pragma, or a keyword such as INSTANCING_ON, raises a program to.
-    std::map<std::string, int, std::less<>> pragmaTargets, keywordTargets;
+    // What each target gives a pass with a set of stages beyond vertex and fragment, by the set's name, in place of
+    // `targets`: "geometry", "tessellation" or "geometry+tessellation".
+    std::map<std::string, std::map<int, DefineMap>, std::less<>> stageTargets;
+    // The target a keyword such as INSTANCING_ON raises a program to.
+    std::map<std::string, int, std::less<>> keywordTargets;
     std::optional<DefineMap> compute; // measured only for the editor's own graphics APIs
   };
   using Version = std::array<int, 2>; // major, minor
@@ -104,7 +107,15 @@ namespace {
       }
       for (const auto &[stage, defines] : stages.items())
         platform.stages[stage] = defineMap(defines);
-      platform.pragmaTargets = targetMap(entry.value("pragmaTargets", json::object()));
+      json stageTargets = entry.value("stageTargets", json::object());
+      for (const auto &[set, parts] : stageTargets.items()) {
+        if (!parts.is_object())
+          continue;
+        for (const auto &[target, defines] : parts.items()) {
+          if (auto value = parseTarget(target))
+            platform.stageTargets[set][*value] = defineMap(defines);
+        }
+      }
       platform.keywordTargets = targetMap(entry.value("keywordTargets", json::object()));
       if (entry.contains("compute") && entry["compute"].is_object())
         platform.compute = defineMap(entry["compute"]);
@@ -142,29 +153,41 @@ namespace {
     static const std::vector<Table> loaded = loadTables();
     return loaded;
   }
-  // What a platform defines at `target` in every stage, and what is defined at some targets and not others when the
-  // target is not known (0). A target that wasn't measured gets the nearest one below it, or the lowest.
+  // What a platform defines at `target` in every stage of a pass with the stages `stageSet` adds ("geometry", ...;
+  // empty for none), and what is defined at some targets and not others when the target is not known (0). A target
+  // that wasn't measured gets the nearest one below it, or the lowest. A set the platform has no measurement for, such
+  // as a geometry stage on Metal, which can't compile one, gets the targets of a pass without it.
   struct AtTarget {
     DefineMap defined;
     std::set<std::string, std::less<>> varying;
   };
-  AtTarget atTarget(const Platform &platform, int target) {
+  AtTarget atTarget(const Platform &platform, int target, std::string_view stageSet) {
     AtTarget result{platform.base, {}};
-    if (platform.targets.empty())
+    auto set = platform.stageTargets.find(stageSet);
+    const std::map<int, DefineMap> &targets = set != platform.stageTargets.end() ? set->second : platform.targets;
+    if (targets.empty())
       return result;
     if (target > 0) {
-      auto it = platform.targets.upper_bound(target);
-      const DefineMap &part = it == platform.targets.begin() ? it->second : std::prev(it)->second;
+      auto it = targets.upper_bound(target);
+      const DefineMap &part = it == targets.begin() ? it->second : std::prev(it)->second;
       result.defined.insert(part.begin(), part.end());
       return result;
     }
-    DefineMap common = platform.targets.begin()->second;
-    for (const auto &[value, part] : platform.targets) {
-      for (const auto &[name, text] : part)
+    // Any program may include the code, whatever its target and stages.
+    std::vector<const DefineMap *> parts;
+    for (const auto &[value, part] : platform.targets)
+      parts.push_back(&part);
+    for (const auto &[name, byTarget] : platform.stageTargets) {
+      for (const auto &[value, part] : byTarget)
+        parts.push_back(&part);
+    }
+    DefineMap common = *parts.front();
+    for (const DefineMap *part : parts) {
+      for (const auto &[name, text] : *part)
         result.varying.insert(name);
       std::erase_if(common, [&](const auto &define) {
-        auto found = part.find(define.first);
-        return found == part.end() || found->second != define.second;
+        auto found = part->find(define.first);
+        return found == part->end() || found->second != define.second;
       });
     }
     for (const auto &define : common)
@@ -206,7 +229,7 @@ namespace {
   AtTarget atCompute(const Platform &platform, int target) {
     if (platform.compute)
       return {*platform.compute, {}};
-    AtTarget result = atTarget(platform, target);
+    AtTarget result = atTarget(platform, target, {});
     auto part = platform.targets.upper_bound(target);
     if (part != platform.targets.begin()) {
       for (const auto &[name, value] : std::prev(part)->second)
@@ -215,7 +238,7 @@ namespace {
     return result;
   }
 } // namespace
-std::optional<UnityDefines> unityDefines(std::string_view editorVersion, std::string_view platformName, int target, bool compute) {
+std::optional<UnityDefines> unityDefines(std::string_view editorVersion, std::string_view platformName, int target, bool compute, std::string_view stageSet) {
   bool exact = false;
   const Table *chosen = chooseTable(editorVersion, exact);
   if (!chosen)
@@ -223,7 +246,7 @@ std::optional<UnityDefines> unityDefines(std::string_view editorVersion, std::st
   auto platform = chosen->platforms.find(platformName);
   if (platform == chosen->platforms.end())
     return std::nullopt;
-  auto at = [&](const Platform &p) { return compute ? atCompute(p, target) : atTarget(p, target); };
+  auto at = [&](const Platform &p) { return compute ? atCompute(p, target) : atTarget(p, target, stageSet); };
   UnityDefines result;
   AtTarget ours = at(platform->second);
   result.defined = ours.defined;
@@ -282,6 +305,10 @@ std::optional<UnityDefines> unityDefines(std::string_view editorVersion, std::st
       add(part);
     for (const auto &[stage, part] : other.stages)
       add(part);
+    for (const auto &[set, byTarget] : other.stageTargets) {
+      for (const auto &[target, part] : byTarget)
+        add(part);
+    }
     if (other.compute && (!compute || platform->second.compute))
       add(*other.compute);
   }
@@ -291,7 +318,7 @@ std::optional<UnityDefines> unityDefines(std::string_view editorVersion, std::st
   }
   return result;
 }
-int unityRaisedTarget(std::string_view editorVersion, std::string_view platformName, int target, const std::vector<std::string> &stagePragmas, const std::vector<std::string> &keywords) {
+int unityRaisedTarget(std::string_view editorVersion, std::string_view platformName, int target, const std::vector<std::string> &keywords) {
   bool exact = false;
   const Table *chosen = chooseTable(editorVersion, exact);
   if (!chosen)
@@ -299,10 +326,6 @@ int unityRaisedTarget(std::string_view editorVersion, std::string_view platformN
   auto platform = chosen->platforms.find(platformName);
   if (platform == chosen->platforms.end())
     return target;
-  for (const std::string &pragma : stagePragmas) {
-    if (auto raised = platform->second.pragmaTargets.find(pragma); raised != platform->second.pragmaTargets.end())
-      target = std::max(target, raised->second);
-  }
   for (const std::string &keyword : keywords) {
     if (auto raised = platform->second.keywordTargets.find(keyword); raised != platform->second.keywordTargets.end())
       target = std::max(target, raised->second);
@@ -323,6 +346,13 @@ std::optional<std::vector<std::string>> unityShortcutKeywords(std::string_view p
     }
   }
   return result;
+}
+std::string_view stageSetOf(bool geometry, bool tessellation) {
+  if (geometry && tessellation)
+    return "geometry+tessellation";
+  if (geometry)
+    return "geometry";
+  return tessellation ? "tessellation" : "";
 }
 std::string rendererOf(std::string_view platform) {
   std::string_view renderer = platform.substr(0, platform.find('-'));
