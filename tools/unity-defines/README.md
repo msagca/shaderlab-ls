@@ -8,8 +8,9 @@ the server nor CI ever runs Unity.
 
 ## Running it
 
-1. Open a Unity project with the editor version to measure. A new project is fine. Install the build support modules
-   of the platforms you want: a platform whose module is missing is skipped with a warning.
+1. Open a Unity project with the editor version to measure. A new project is fine; add the render pipeline packages
+   (URP, HDRP) so their `#if` names are measured too. Build support modules aren't needed: 6000.6 measured Android, iOS,
+   Linux and macOS without them. WebGPU gives no code unless the project uses it, and is then left out.
 2. Copy `MeasureShaderDefines.cs` into an `Editor` folder of the project, such as `Assets/Editor/`.
 3. Run **Tools > shaderlab-ls > Measure Shader Defines**. It writes `<major>.<minor>.json` (for example
    `6000.0.json`) to the project folder and shows it. In batch mode:
@@ -39,12 +40,14 @@ defines them, and a `SHADER_` name not looked for as not known either way. Each 
 | --- | --- |
 | `compiler`, `buildTarget` | The `ShaderCompilerPlatform` and `BuildTarget` it was measured with. |
 | `base` | What every target and stage defines. |
-| `targets` | What each `#pragma target` adds, `SHADER_TARGET` included. |
-| `stages` | What each stage adds: `SHADER_STAGE_VERTEX`, `SHADER_STAGE_FRAGMENT`. |
-| `settings` | Defines that come from the project's settings (the `BuiltinShaderDefine` names: color space, lightmap encoding, ...). Another project may differ, so shaderlab-ls never treats them as known in `#if`. |
+| `targets` | What each `#pragma target` adds, `SHADER_TARGET` included. Unity caps it: 4.0 gives 35, and 4.6 and 5.0 give 45. |
+| `stages` | What each stage measured adds, its `SHADER_STAGE_` names included. |
+| `settings` | Defines that come from the project's settings (the `BuiltinShaderDefine` names: color space, lightmap encoding, ...). Another project may differ, so shaderlab-ls never treats them as known in `#if`. `SHADER_API_DESKTOP` and `SHADER_API_MOBILE` are in that list too, but the build target decides them, so they are measured with the platform. |
 
-The script stops with an error if a measurement is not `base` plus its target's part plus its stage's part, which
-would mean this format can no longer describe what Unity does.
+Vulkan, OpenGL Core and OpenGL ES give no code for the fragment stage alone, so only their vertex stage is measured
+and stands for the whole program; Vulkan's defines both `SHADER_STAGE_VERTEX` and `SHADER_STAGE_FRAGMENT`. A platform
+whose measurements are not `base` plus a target's part plus a stage's part is left out with a warning, as that would
+mean this format can no longer describe what Unity does.
 
 Not measured yet: compute shaders, the geometry, hull and domain stages, and keywords that raise the target (Unity
 raises it to 3.5 for `INSTANCING_ON` and the stereo keywords).

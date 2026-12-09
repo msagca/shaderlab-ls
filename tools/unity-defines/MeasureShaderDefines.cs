@@ -95,7 +95,9 @@ namespace ShaderlabLs
                 if (shader == null)
                     throw new InvalidOperationException("The probe shader did not import: " + shaderPath);
                 ShaderData.Subshader subshader = ShaderUtil.GetShaderData(shader).GetSubshader(0);
+                // SHADER_API_DESKTOP and SHADER_API_MOBILE are in the settings enum, but the build target decides them.
                 var settings = new HashSet<string>(Enum.GetNames(typeof(BuiltinShaderDefine)));
+                settings.ExceptWith(new[] { "SHADER_API_DESKTOP", "SHADER_API_MOBILE" });
                 json.Append("{\n");
                 json.Append("  \"unity\": ").Append(Quote(Application.unityVersion)).Append(",\n");
                 // The SHADER_ names looked for, which the server takes as not defined where no measurement defines
@@ -127,7 +129,12 @@ namespace ShaderlabLs
         // names a condition shaderlab-ls evaluates may depend on.
         static SortedSet<string> CandidateNames()
         {
-            var roots = new List<string> { Path.Combine(EditorApplication.applicationContentsPath, "CGIncludes") };
+            // CGIncludes moved under Resources in later editors (6000.6 has it there).
+            var roots = new List<string>
+            {
+                Path.Combine(EditorApplication.applicationContentsPath, "CGIncludes"),
+                Path.Combine(EditorApplication.applicationContentsPath, "Resources", "CGIncludes"),
+            };
             foreach (UnityEditor.PackageManager.PackageInfo package in UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages())
                 roots.Add(package.resolvedPath);
             var condition = new Regex(@"^\s*#\s*(?:if|ifdef|ifndef|elif)\b(.*)$");
@@ -201,6 +208,8 @@ namespace ShaderlabLs
                 problems.Add(platform.Name + ": this editor has no build target " + platform.BuildTarget);
                 return null;
             }
+            // Null where the stage gave no code. Vulkan, OpenGL Core and OpenGL ES give none for the fragment stage alone
+            // and report success, and WebGPU gives none at all unless the project uses it.
             var measured = new SortedDictionary<string, string>[Targets.Length, Stages.Length];
             for (int t = 0; t < Targets.Length; ++t)
             {
@@ -214,43 +223,79 @@ namespace ShaderlabLs
                         problems.Add(platform.Name + ": preprocessing failed (is its build support installed?): " + messages);
                         return null;
                     }
+                    if (string.IsNullOrWhiteSpace(variant.PreprocessedCode))
+                        continue;
                     var defines = new SortedDictionary<string, string>(StringComparer.Ordinal);
                     foreach (Match match in Defined.Matches(variant.PreprocessedCode))
                         defines[match.Groups[1].Value] = Regex.Replace(match.Groups[2].Value, @"\s+", " ").Trim();
                     measured[t, s] = defines;
                 }
             }
-            var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
-            foreach (var define in measured[0, 0].Where(d => settingNames.Contains(d.Key)))
-                settings[define.Key] = define.Value;
-            foreach (var defines in measured)
+            // A stage counts where every target gave code for it. Where only the vertex stage does, its defines stand for
+            // the program's.
+            int[] stagesMeasured = Enumerable.Range(0, Stages.Length).Where(s => Enumerable.Range(0, Targets.Length).All(t => measured[t, s] != null)).ToArray();
+            for (int s = 0; s < Stages.Length; ++s)
             {
+                if (!stagesMeasured.Contains(s))
+                    problems.Add(platform.Name + ": the " + Stages[s].Name + " stage gave no code" + (Enumerable.Range(0, Targets.Length).Any(t => measured[t, s] != null) ? " for some targets" : "") + ", so it is not measured");
+            }
+            if (stagesMeasured.Length == 0)
+            {
+                problems.Add(platform.Name + ": no stage gave code; is " + compiler + " among the project's graphics APIs for " + buildTarget + "?");
+                return null;
+            }
+            // Measured for every stage that gave code, so the parts below never see a stage that didn't.
+            IEnumerable<(int T, int S)> cells = Enumerable.Range(0, Targets.Length).SelectMany(t => stagesMeasured.Select(s => (t, s)));
+            var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var define in measured[0, stagesMeasured[0]].Where(d => settingNames.Contains(d.Key)))
+                settings[define.Key] = define.Value;
+            // SHADER_STAGE_ names belong to their stage even where only one stage is measured, which would otherwise
+            // leave them in the shared part. Vulkan's vertex stage defines SHADER_STAGE_FRAGMENT too.
+            var stageNames = new SortedDictionary<string, string>[Stages.Length];
+            foreach (var (t, s) in cells)
+            {
+                var defines = measured[t, s];
                 foreach (string name in settingNames)
                     defines.Remove(name);
+                var own = new SortedDictionary<string, string>(defines.Where(d => d.Key.StartsWith("SHADER_STAGE_", StringComparison.Ordinal)).ToDictionary(d => d.Key, d => d.Value), StringComparer.Ordinal);
+                foreach (string name in own.Keys)
+                    defines.Remove(name);
+                if (stageNames[s] == null)
+                    stageNames[s] = own;
+                else if (!stageNames[s].SequenceEqual(own))
+                {
+                    problems.Add(platform.Name + ": the " + Stages[s].Name + " stage's SHADER_STAGE_ names differ between targets, so it is not measured");
+                    return null;
+                }
             }
-            var all = new List<SortedDictionary<string, string>>();
-            foreach (var defines in measured)
-                all.Add(defines);
-            var shared = Intersect(all);
+            var shared = Intersect(cells.Select(c => measured[c.T, c.S]).ToList());
             // What a target adds is what all its stages have beyond the shared defines, and the same for a stage.
             var targets = new SortedDictionary<string, string>[Targets.Length];
             for (int t = 0; t < Targets.Length; ++t)
-                targets[t] = Minus(Intersect(Enumerable.Range(0, Stages.Length).Select(s => measured[t, s]).ToList()), shared);
+                targets[t] = Minus(Intersect(stagesMeasured.Select(s => measured[t, s]).ToList()), shared);
             var stages = new SortedDictionary<string, string>[Stages.Length];
-            for (int s = 0; s < Stages.Length; ++s)
+            foreach (int s in stagesMeasured)
                 stages[s] = Minus(Intersect(Enumerable.Range(0, Targets.Length).Select(t => measured[t, s]).ToList()), shared);
             // The three parts must give back every measurement, or the format can't hold what Unity does.
-            for (int t = 0; t < Targets.Length; ++t)
+            foreach (var (t, s) in cells)
             {
-                for (int s = 0; s < Stages.Length; ++s)
+                var rebuilt = new SortedDictionary<string, string>(shared, StringComparer.Ordinal);
+                foreach (var define in targets[t].Concat(stages[s]))
+                    rebuilt[define.Key] = define.Value;
+                if (!rebuilt.SequenceEqual(measured[t, s]))
                 {
-                    var rebuilt = new SortedDictionary<string, string>(shared, StringComparer.Ordinal);
-                    foreach (var define in targets[t].Concat(stages[s]))
-                        rebuilt[define.Key] = define.Value;
-                    if (!rebuilt.SequenceEqual(measured[t, s]))
-                        throw new InvalidOperationException(platform.Name + ", target " + Targets[t] + ", " + Stages[s].Name +
-                            ": the defines are not the shared ones plus the target's plus the stage's");
+                    problems.Add(platform.Name + ", target " + Targets[t] + ", " + Stages[s].Name +
+                        ": the defines are not the shared ones plus the target's plus the stage's, so the platform is left out. Measured only: " +
+                        string.Join(", ", measured[t, s].Where(d => !rebuilt.TryGetValue(d.Key, out string v) || v != d.Value).Select(d => d.Key + "=" + d.Value)) +
+                        ". Rebuilt only: " +
+                        string.Join(", ", rebuilt.Where(d => !measured[t, s].TryGetValue(d.Key, out string v) || v != d.Value).Select(d => d.Key + "=" + d.Value)));
+                    return null;
                 }
+            }
+            foreach (int s in stagesMeasured)
+            {
+                foreach (var define in stageNames[s])
+                    stages[s][define.Key] = define.Value;
             }
             var entry = new StringBuilder("{\n");
             entry.Append("      \"compiler\": ").Append(Quote(compiler.ToString())).Append(",\n");
@@ -260,8 +305,8 @@ namespace ShaderlabLs
             for (int t = 0; t < Targets.Length; ++t)
                 entry.Append(t == 0 ? "\n" : ",\n").Append("        ").Append(Quote(Targets[t])).Append(": ").Append(Object(targets[t]));
             entry.Append("\n      },\n      \"stages\": {");
-            for (int s = 0; s < Stages.Length; ++s)
-                entry.Append(s == 0 ? "\n" : ",\n").Append("        ").Append(Quote(Stages[s].Name)).Append(": ").Append(Object(stages[s]));
+            for (int i = 0; i < stagesMeasured.Length; ++i)
+                entry.Append(i == 0 ? "\n" : ",\n").Append("        ").Append(Quote(Stages[stagesMeasured[i]].Name)).Append(": ").Append(Object(stages[stagesMeasured[i]]));
             entry.Append("\n      },\n      \"settings\": ").Append(Object(settings)).Append("\n    }");
             return entry.ToString();
         }
