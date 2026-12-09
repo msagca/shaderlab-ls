@@ -6,6 +6,7 @@
 #include <hlsl/builtins.hpp>
 #include <hlsl/lexer.hpp>
 #include <hlsl/scopes.hpp>
+#include <hlsl/types.hpp>
 #include <lsp/features.hpp>
 #include <map>
 #include <numeric>
@@ -313,10 +314,7 @@ namespace {
     }
     return result;
   }
-  struct TypeRef {
-    std::string name;
-    std::string element; // the template argument: Foo for StructuredBuffer<Foo>
-  };
+  using hlsl::TypeRef;
   // Unity's texture declaration macros, TEXTURE2D(_BaseMap) and the like, as the type they declare.
   std::string canonicalType(std::string_view name) {
     bool upper = !name.empty() && std::none_of(name.begin(), name.end(), [](char c) { return std::islower(static_cast<unsigned char>(c)); });
@@ -367,7 +365,10 @@ namespace {
         size_t first = tokens_[p].kind == CodeToken::Ident && p == 0 ? 0 : p + 1;
         while (first < k && tokens_[first].kind == CodeToken::Ident && hlsl::findKeyword(str(first)))
           ++first;
-        return first < k && tokens_[first].kind == CodeToken::Ident ? at(first) : std::nullopt;
+        // A type is followed by the first name it declares, or by its template argument: in a call's arguments,
+        // `lerp(v, v, s)`, the first `v` is no type.
+        bool declares = first + 1 < k && (tokens_[first + 1].kind == CodeToken::Ident || punct(first + 1, '<'));
+        return first < k && tokens_[first].kind == CodeToken::Ident && declares ? at(first) : std::nullopt;
       }
       if (punct(p, '>')) {
         int depth = 0;
@@ -562,7 +563,344 @@ namespace {
         return typeInDetail(member->decl->detail, segment.name);
       return std::nullopt;
     }
+    // The functions named `name` that a call at `offset` may mean, one for each list of parameter types: of several
+    // with the same list, as in the branches of an #if, the one bestDecl would pick. The document's own come first,
+    // and an include's are left out where the document declares the same list. None an #if around the call rules out.
+    std::vector<FoundDecl> overloads(std::string_view name, size_t offset) const {
+      std::vector<Guard> use = guardsAround(a_, unit_, offset);
+      struct Pick {
+        FoundDecl found;
+        DeclRank rank;
+      };
+      std::vector<std::pair<std::string, Pick>> picks;
+      auto add = [&](const HlslDecl &decl, const std::shared_ptr<const CachedFile> &file, std::string_view text, Span range) {
+        if (decl.kind != DeclKind::Function || decl.name != name || !decl.container.empty())
+          return;
+        DeclRank rank = declRank(decl, text, range, use);
+        if (std::get<0>(rank))
+          return;
+        std::string key = parameterKey(decl);
+        auto same = std::find_if(picks.begin(), picks.end(), [&](const auto &pick) { return pick.first == key; });
+        if (same == picks.end())
+          picks.push_back({key, Pick{{&decl, file}, rank}});
+        else if (!same->second.found.file == !file && rank < same->second.rank)
+          same->second = Pick{{&decl, file}, rank};
+      };
+      for (size_t u : units_) {
+        for (const HlslDecl &decl : a_.units[u].scan.decls)
+          add(decl, nullptr, a_.text, a_.units[u].range);
+      }
+      for (const auto &file : files_) {
+        for (const HlslDecl &decl : file->scan.decls)
+          add(decl, file, file->text, {0, file->text.size()});
+      }
+      std::vector<FoundDecl> result;
+      for (const auto &[key, pick] : picks)
+        result.push_back(pick.found);
+      return result;
+    }
+    // The overloads of a call and the one its arguments choose, if they choose one.
+    struct Call {
+      std::vector<FoundDecl> candidates;
+      std::optional<size_t> chosen;
+    };
+    // The call whose callee is the name at `callee`: `pick` in `pick(v)`. Nullopt where no '(' follows the name.
+    std::optional<Call> callAt(Span callee) const {
+      std::string_view text = a_.text;
+      Span range = a_.units[unit_].range;
+      std::vector<HlslToken> tokens = significantTokens(text, {callee.end, range.end});
+      if (tokens.empty() || !isPunct(text, tokens[0], '('))
+        return std::nullopt;
+      std::string name(text.substr(callee.begin, callee.end - callee.begin));
+      Call call{overloads(name, callee.begin), std::nullopt};
+      if (call.candidates.size() == 1)
+        call.chosen = 0;
+      else if (call.candidates.size() > 1)
+        call.chosen = choose(name, call.candidates, typesOf(argumentSpans(text, tokens, 0)), false);
+      return call;
+    }
+    // Of `candidates` for a call to `name`, the one these arguments choose.
+    std::optional<size_t> choose(std::string_view name, const std::vector<FoundDecl> &candidates, const std::vector<std::optional<TypeRef>> &arguments, bool more) const {
+      std::vector<std::vector<hlsl::Parameter>> lists;
+      for (const FoundDecl &candidate : candidates) {
+        auto signature = hlsl::parseSignature(candidate.decl->detail, name);
+        if (!signature)
+          return std::nullopt;
+        lists.push_back(std::move(signature->parameters));
+      }
+      return hlsl::chooseOverload(lists, arguments, more);
+    }
+    std::vector<std::optional<TypeRef>> typesOf(const std::vector<Span> &expressions) const {
+      std::vector<std::optional<TypeRef>> types;
+      for (Span expression : expressions)
+        types.push_back(typeOf(expression));
+      return types;
+    }
+    // The type of the expression in text[expression]: an argument such as `n.xy * 2`, `float3(0, 0, 1)` or
+    // `pick(v)`. Nullopt where any part of it can't be worked out.
+    std::optional<TypeRef> typeOf(Span expression, int depth = 0) const {
+      if (depth > 16)
+        return std::nullopt;
+      ExpressionTyper typer(*this, a_.text, significantTokens(a_.text, expression), depth);
+      return typer.whole();
+    }
+    // Tokens other than comments and directives.
+    static std::vector<HlslToken> significantTokens(std::string_view text, Span range) {
+      std::vector<HlslToken> tokens = lexHlsl(text, range);
+      std::erase_if(tokens, [](const HlslToken &token) { return token.kind == HlslTok::Comment || token.kind == HlslTok::Directive; });
+      return tokens;
+    }
+    static bool isPunct(std::string_view text, const HlslToken &token, char c) {
+      return token.kind == HlslTok::Punct && text[token.span.begin] == c;
+    }
+    // The arguments of the call whose '(' is tokens[open]: the text between its commas, up to its ')' or the end
+    // of the tokens. A call with nothing between its parentheses has none.
+    static std::vector<Span> argumentSpans(std::string_view text, const std::vector<HlslToken> &tokens, size_t open) {
+      std::vector<Span> arguments;
+      int depth = 0;
+      size_t first = open + 1;
+      auto finish = [&](size_t end) {
+        if (end > first)
+          arguments.push_back({tokens[first].span.begin, tokens[end - 1].span.end});
+        first = end + 1;
+      };
+      for (size_t i = open + 1; i < tokens.size(); ++i) {
+        if (isPunct(text, tokens[i], '(') || isPunct(text, tokens[i], '['))
+          ++depth;
+        else if ((isPunct(text, tokens[i], ')') || isPunct(text, tokens[i], ']')) && depth > 0)
+          --depth;
+        else if (isPunct(text, tokens[i], ')')) {
+          finish(i);
+          return arguments;
+        } else if (depth == 0 && isPunct(text, tokens[i], ',')) {
+          finish(i);
+        } else if (depth == 0 && (isPunct(text, tokens[i], ';') || isPunct(text, tokens[i], '{') || isPunct(text, tokens[i], '}'))) {
+          break;
+        }
+      }
+      finish(tokens.size());
+      return arguments;
+    }
   private:
+    // What tells overloads apart: the types of their parameters.
+    static std::string parameterKey(const HlslDecl &decl) {
+      auto signature = hlsl::parseSignature(decl.detail, decl.name);
+      if (!signature)
+        return decl.detail;
+      std::string key;
+      for (const hlsl::Parameter &parameter : signature->parameters)
+        key += parameter.type.name + "<" + parameter.type.element + ">,";
+      return key;
+    }
+    // A recursive-descent reading of an expression that works out its type as it goes, with HLSL's precedence. It
+    // reads past what it can't type, so the rest of the expression is still read, and gives nullopt for the whole.
+    class ExpressionTyper {
+    public:
+      ExpressionTyper(const TypeResolver &resolver, std::string_view text, std::vector<HlslToken> tokens, int depth)
+        : resolver_(resolver), text_(text), tokens_(std::move(tokens)), depth_(depth) {}
+      // The type of all the tokens, or nullopt where some are left over, as after an assignment.
+      std::optional<TypeRef> whole() {
+        if (tokens_.empty())
+          return std::nullopt;
+        auto type = ternary();
+        return at_ == tokens_.size() ? type : std::nullopt;
+      }
+    private:
+      bool done() const {
+        return at_ >= tokens_.size();
+      }
+      std::string_view str(size_t i) const {
+        return text_.substr(tokens_[i].span.begin, tokens_[i].span.end - tokens_[i].span.begin);
+      }
+      bool punct(size_t i, char c) const {
+        return i < tokens_.size() && isPunct(text_, tokens_[i], c);
+      }
+      // The operator at the next token: two characters where the lexer split one such as == or <<.
+      std::string_view peekOperator() const {
+        if (done() || tokens_[at_].kind != HlslTok::Punct)
+          return {};
+        if (at_ + 1 < tokens_.size() && tokens_[at_ + 1].kind == HlslTok::Punct && tokens_[at_ + 1].span.begin == tokens_[at_].span.end) {
+          std::string_view pair = text_.substr(tokens_[at_].span.begin, 2);
+          static constexpr std::string_view kPairs[] = {"==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "++", "--"};
+          if (std::find(std::begin(kPairs), std::end(kPairs), pair) != std::end(kPairs))
+            return pair;
+        }
+        return str(at_);
+      }
+      static int precedence(std::string_view op) {
+        if (op == "||")
+          return 1;
+        if (op == "&&")
+          return 2;
+        if (op == "|")
+          return 3;
+        if (op == "^")
+          return 4;
+        if (op == "&")
+          return 5;
+        if (op == "==" || op == "!=")
+          return 6;
+        if (op == "<" || op == ">" || op == "<=" || op == ">=")
+          return 7;
+        if (op == "<<" || op == ">>")
+          return 8;
+        if (op == "+" || op == "-")
+          return 9;
+        if (op == "*" || op == "/" || op == "%")
+          return 10;
+        return 0;
+      }
+      std::optional<TypeRef> ternary() {
+        auto condition = binary(1);
+        if (peekOperator() != "?")
+          return condition;
+        ++at_;
+        auto yes = ternary();
+        if (peekOperator() != ":")
+          return std::nullopt;
+        ++at_;
+        auto no = ternary();
+        if (!yes || !no)
+          return std::nullopt;
+        return yes->name == no->name ? yes : hlsl::binaryType("+", *yes, *no);
+      }
+      std::optional<TypeRef> binary(int lowest) {
+        auto left = unary();
+        while (!done()) {
+          std::string op(peekOperator());
+          int level = precedence(op);
+          if (level == 0 || level < lowest)
+            break;
+          at_ += op.size();
+          auto right = binary(level + 1);
+          left = left && right ? hlsl::binaryType(op, *left, *right) : std::nullopt;
+        }
+        return left;
+      }
+      std::optional<TypeRef> unary() {
+        std::string_view op = peekOperator();
+        if (op == "-" || op == "+" || op == "~" || op == "++" || op == "--") {
+          at_ += op.size();
+          return unary();
+        }
+        if (op == "!") {
+          ++at_;
+          auto operand = unary();
+          return operand ? hlsl::binaryType("==", *operand, *operand) : std::nullopt;
+        }
+        // A cast: (float3)x.
+        if (punct(at_, '(') && at_ + 2 < tokens_.size() && tokens_[at_ + 1].kind == HlslTok::Ident && punct(at_ + 2, ')') && at_ + 3 < tokens_.size()) {
+          std::string_view type = str(at_ + 1);
+          bool castable = hlsl::numericShape(type) || resolver_.find(type, {DeclKind::Struct});
+          const HlslToken &next = tokens_[at_ + 3];
+          bool operand = next.kind != HlslTok::Punct || punct(at_ + 3, '(') || punct(at_ + 3, '-') || punct(at_ + 3, '!') || punct(at_ + 3, '~');
+          if (castable && operand) {
+            at_ += 3;
+            unary();
+            return TypeRef{std::string(type), {}};
+          }
+        }
+        return postfix();
+      }
+      std::optional<TypeRef> postfix() {
+        auto type = primary();
+        while (!done()) {
+          if (punct(at_, '.') && at_ + 1 < tokens_.size() && tokens_[at_ + 1].kind == HlslTok::Ident) {
+            std::string name(str(at_ + 1));
+            at_ += 2;
+            bool call = punct(at_, '(');
+            if (call)
+              skipGroup();
+            type = type ? resolver_.member(*type, Segment{name, 0, call}) : std::nullopt;
+          } else if (punct(at_, '[')) {
+            skipGroup();
+            type = type ? resolver_.element(*type) : std::nullopt;
+          } else if (peekOperator() == "++" || peekOperator() == "--") {
+            at_ += 2;
+          } else {
+            break;
+          }
+        }
+        return type;
+      }
+      std::optional<TypeRef> primary() {
+        if (done())
+          return std::nullopt;
+        const HlslToken &token = tokens_[at_];
+        if (token.kind == HlslTok::Number) {
+          ++at_;
+          return hlsl::numberType(str(at_ - 1));
+        }
+        if (punct(at_, '(')) {
+          auto [open, close] = skipGroup();
+          std::vector<HlslToken> inside(tokens_.begin() + static_cast<std::ptrdiff_t>(open + 1), tokens_.begin() + static_cast<std::ptrdiff_t>(close));
+          return ExpressionTyper(resolver_, text_, std::move(inside), depth_).whole();
+        }
+        if (token.kind != HlslTok::Ident) {
+          ++at_;
+          return std::nullopt;
+        }
+        std::string name(str(at_));
+        size_t offset = token.span.begin;
+        ++at_;
+        if (name == "true" || name == "false")
+          return TypeRef{"bool", {}};
+        if (!punct(at_, '('))
+          return resolver_.valueType(name, offset);
+        size_t open = at_;
+        skipGroup();
+        std::vector<Span> arguments = argumentSpans(text_, tokens_, open);
+        if (hlsl::numericShape(name))
+          return TypeRef{name, {}}; // a constructor: float3(0, 0, 1)
+        std::vector<std::optional<TypeRef>> types;
+        for (Span argument : arguments)
+          types.push_back(resolver_.typeOf(argument, depth_ + 1));
+        return resolver_.callType(name, offset, types);
+      }
+      // Past the (...) or [...] at the next token; the indexes of its brackets, the closing one past the end where it
+      // isn't closed.
+      std::pair<size_t, size_t> skipGroup() {
+        size_t open = at_;
+        int depth = 0;
+        for (; at_ < tokens_.size(); ++at_) {
+          if (punct(at_, '(') || punct(at_, '['))
+            ++depth;
+          else if ((punct(at_, ')') || punct(at_, ']')) && --depth == 0)
+            return {open, at_++};
+        }
+        return {open, at_};
+      }
+      const TypeResolver &resolver_;
+      std::string_view text_;
+      std::vector<HlslToken> tokens_;
+      size_t at_ = 0;
+      int depth_;
+    };
+    // The type of a value named `name` at `offset`: a parameter, a local or a global.
+    std::optional<TypeRef> valueType(std::string_view name, size_t offset) const {
+      if (auto local = localType(name, offset))
+        return local;
+      if (auto global = find(name, {DeclKind::Variable}))
+        return typeInDetail(global->decl->detail, name);
+      return std::nullopt;
+    }
+    // The type a call to `name` at `offset` gives: the return type of the overload its arguments choose, or the one
+    // all its overloads share; an intrinsic's from its signatures.
+    std::optional<TypeRef> callType(std::string_view name, size_t offset, const std::vector<std::optional<TypeRef>> &arguments) const {
+      std::vector<FoundDecl> candidates = overloads(name, offset);
+      if (candidates.empty())
+        return hlsl::intrinsicType(name, arguments);
+      if (auto chosen = choose(name, candidates, arguments, false))
+        return typeInDetail(candidates[*chosen].decl->detail, name);
+      std::optional<TypeRef> shared;
+      for (const FoundDecl &candidate : candidates) {
+        auto type = typeInDetail(candidate.decl->detail, name);
+        if (!type || (shared && shared->name != type->name))
+          return std::nullopt;
+        shared = type;
+      }
+      return shared;
+    }
     std::optional<TypeRef> baseType(const Segment &base, size_t dot) const {
       if (base.call) {
         if (hlsl::numericShape(base.name))
@@ -621,6 +959,24 @@ namespace {
     std::vector<size_t> units_;
     std::vector<std::shared_ptr<const CachedFile>> files_;
   };
+  // What the name at `word` names where it calls a function: on the name in a function's own declaration, that
+  // declaration; on a call to an overloaded function, the overload its arguments choose, or every overload where they
+  // don't choose one. Nullopt for anything else, which the declaration's name alone finds.
+  std::optional<std::vector<FoundDecl>> callTargets(const Analysis &a, size_t unit, Span word, const FeatureContext &context) {
+    if (charBefore(a.text, word.begin) == '.')
+      return std::nullopt;
+    for (const HlslDecl &decl : a.units[unit].scan.decls) {
+      if (decl.kind == DeclKind::Function && decl.nameSpan.begin == word.begin)
+        return std::vector<FoundDecl>{{&decl, nullptr}};
+    }
+    TypeResolver resolver(a, unit, context);
+    auto call = resolver.callAt(word);
+    if (!call || call->candidates.size() < 2)
+      return std::nullopt;
+    if (call->chosen)
+      return std::vector<FoundDecl>{call->candidates[*call->chosen]};
+    return call->candidates;
+  }
   void addMembers(Items &items, const TypeResolver &resolver, const TypeRef &type) {
     if (auto shape = hlsl::numericShape(type.name)) {
       if (shape->columns > 0) {
@@ -1153,6 +1509,8 @@ namespace {
       if (auto declaration = localDecl(a, unit, word))
         return hoverResult(a, word, localMarkdown(a, unit, *declaration), context);
     }
+    if (auto targets = callTargets(a, unit, word, context); targets && targets->size() == 1)
+      return hoverResult(a, word, declMarkdown(*targets->front().decl, targets->front().where()), context);
     std::vector<Guard> use = guardsAround(a, unit, word.begin);
     const HlslDecl *decl = findLocalDecl(a, units, name, use);
     if (before == '[' && !decl) {
@@ -2020,6 +2378,16 @@ json definition(const Analysis &a, size_t offset, const FeatureContext &context)
     }
     if (auto declaration = localDecl(a, *unit, word))
       return local(wordAt(a.text, *declaration));
+    if (auto targets = callTargets(a, *unit, word, context)) {
+      json locations = json::array();
+      for (const FoundDecl &target : *targets) {
+        if (!target.file)
+          locations.push_back(local(target.decl->nameSpan));
+        else
+          locations.push_back(location(target.file->path, target.file->text, target.file->lines, target.decl->nameSpan, context.encoding));
+      }
+      return locations.size() == 1 ? locations[0] : locations;
+    }
     std::vector<Guard> use = guardsAround(a, *unit, word.begin);
     if (const HlslDecl *decl = findLocalDecl(a, units, name, use))
       return local(decl->nameSpan);
@@ -2143,6 +2511,7 @@ json signatureHelp(const Analysis &a, size_t offset, const FeatureContext &conte
   Span callee = tokens[*open - 1].span;
   std::string name = a.text.substr(callee.begin, callee.end - callee.begin);
   json signatures = json::array();
+  std::vector<FoundDecl> functions; // the declarations of the first signatures, in their order
   auto dot = dotBefore(a.text, callee.begin, a.units[*unit].range.begin);
   if (dot) {
     TypeResolver resolver(a, *unit, context);
@@ -2156,16 +2525,20 @@ json signatureHelp(const Analysis &a, size_t offset, const FeatureContext &conte
     for (bool activeCode : {true, false}) {
       for (size_t u : units) {
         for (const HlslDecl &decl : a.units[u].scan.decls) {
-          if (decl.kind == DeclKind::Function && decl.name == name && decl.active == activeCode)
+          if (decl.kind == DeclKind::Function && decl.name == name && decl.active == activeCode) {
             signatures.push_back(signature(decl.detail, decl.doc));
+            functions.push_back({&decl, nullptr});
+          }
         }
       }
     }
     if (signatures.empty()) {
       for (const auto &file : includedFiles(a, units, context)) {
         for (const HlslDecl &decl : file->scan.decls) {
-          if (decl.kind == DeclKind::Function && decl.name == name)
+          if (decl.kind == DeclKind::Function && decl.name == name) {
             signatures.push_back(signature(decl.detail, decl.doc + (decl.doc.empty() ? "" : "\n\n") + "Defined in `" + displayPath(file->path) + "`"));
+            functions.push_back({&decl, file});
+          }
         }
       }
     }
@@ -2174,12 +2547,34 @@ json signatureHelp(const Analysis &a, size_t offset, const FeatureContext &conte
   }
   if (signatures.empty())
     return nullptr;
-  // The first overload with room for the parameter the cursor is on.
+  // The overload the arguments typed before the cursor choose, with room for the one it is on; where they choose
+  // none, the first overload with room for it.
   size_t chosen = 0;
   for (size_t i = 0; i < signatures.size(); ++i) {
     if (signatures[i]["parameters"].size() > static_cast<size_t>(active)) {
       chosen = i;
       break;
+    }
+  }
+  if (functions.size() > 1) {
+    std::vector<Span> typed;
+    int level = 0;
+    size_t first = *open + 1;
+    for (size_t k = *open + 1; k < tokens.size(); ++k) {
+      if (is(k, '(') || is(k, '['))
+        ++level;
+      else if ((is(k, ')') || is(k, ']')) && level > 0)
+        --level;
+      else if (level == 0 && is(k, ',')) {
+        if (k > first)
+          typed.push_back({tokens[first].span.begin, tokens[k - 1].span.end});
+        first = k + 1;
+      }
+    }
+    TypeResolver resolver(a, *unit, context);
+    if (typed.size() == static_cast<size_t>(active)) {
+      if (auto choice = resolver.choose(name, functions, resolver.typesOf(typed), true))
+        chosen = *choice;
     }
   }
   return {{"signatures", std::move(signatures)}, {"activeSignature", chosen}, {"activeParameter", active}};

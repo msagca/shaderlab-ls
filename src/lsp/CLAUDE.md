@@ -21,14 +21,15 @@ end, and each calls helpers in the anonymous namespace above it:
 | Request | Entry point | Main helpers |
 | --- | --- | --- |
 | completion | `completion` | `shaderLabCompletion`, `hlslCompletion`, `addFunctions`, `addMembers` |
-| hover | `hover` | `shaderLabHover`, `hlslHover`, `declMarkdown`, `localMarkdown` |
-| definition | `definition` | `findLocalDecl`, `findExternalDecl`, `bestDecl` (picks a declaration by its `#if` guards), `memberDecl`, `localDecl` |
-| signature help | `signatureHelp` | `signature` |
+| hover | `hover` | `shaderLabHover`, `hlslHover`, `callTargets` (the overload a call chooses), `declMarkdown`, `localMarkdown` |
+| definition | `definition` | `callTargets`, `findLocalDecl`, `findExternalDecl`, `bestDecl` (picks a declaration by its `#if` guards), `memberDecl`, `localDecl` |
+| signature help | `signatureHelp` | `signature`, `TypeResolver::choose` |
 | symbols | `documentSymbols`, `workspaceSymbols` | `declSymbols` (nests members by span), `entryPragmas`, `functionFacts` and `ConstantResolver` (entry points, numthreads), `fuzzyMatch` |
 | references, highlights | `references`, `documentHighlights` | `symbolUses`, `propertyUses`, `crossFileUses`, `reachesWorkspace` |
 | rename | `prepareRename`, `rename` | `renamable`, `renameEdits`, `nameInUse`, `textureCompanions` |
 
-Member access (`a.b.c`) is resolved by `chainBefore` and the `TypeResolver`. Locals and parameters come from
+Member access (`a.b.c`) is resolved by `chainBefore` and the `TypeResolver`, which also types a call's arguments
+(`typeOf`) and picks the overload they choose (`callAt`, `overloads`) with `hlsl/types`. Locals and parameters come from
 `localBindings` in `hlsl/scopes.cpp`.
 
 A request that is understood but can't be done safely throws `RequestRefused` with the reason for the user. Don't

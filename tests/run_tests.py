@@ -1175,6 +1175,88 @@ def main():
     check(inner is not None and inner["signatures"][0]["label"].startswith("T sqrt") and inner["activeParameter"] == 0, "an intrinsic, inside another call")
     check(outer is not None and outer["signatures"][0]["label"].startswith("T lerp") and outer["activeParameter"] == 2, "and the call around it, on its third parameter")
 
+    print("overloads")
+    overload_lines = [
+        "float pick(float x) { return x; }",
+        "float pick(float2 x) { return x.y; }",
+        "half3 pick(half3 x, float s = 1) { return x * s; }",
+        "struct Surface { float3 normal; };",
+        "float shade(Surface s) { return 1; }",
+        "float shade(float3 n) { return 0; }",
+        "float mix(float a, float b) { return a; }",
+        "float2 mix(float2 a, float2 b) { return a; }",
+        "float4 vert(float4 p : POSITION) : SV_POSITION",
+        "{",
+        "    float2 v = 0;",
+        "    Surface surface;",
+        "    float a = pick(v);",
+        "    float b = pick(1.0);",
+        "    float c = pick(float3(1, 2, 3).xy);",
+        "    float d = shade(surface);",
+        "    float e = shade(surface.normal * 2);",
+        "    float f = pick(normalize(v));",
+        "    float g = pick(unknownThing);",
+        "    float h = pick(v.x + 1);",
+        "    half3 k = pick(half3(0, 0, 0), 2);",
+        "    float m = pick(lerp(v, v, 0.5));",
+        "    float2 n = mix(v, v);",
+        "    return pick(pick(v));",
+        "}",
+    ]
+    overload_uri = uri_for(FIXTURES / "unsaved_overloads.hlsl")
+    client.notify("textDocument/didOpen", {"textDocument": {"uri": overload_uri, "languageId": "hlsl", "version": 1,
+                                                            "text": "\n".join(overload_lines) + "\n"}})
+
+    def overload_at(needle, skip=1, occurrence=0):
+        line = next(i for i, text in enumerate(overload_lines) if needle in text)
+        column = overload_lines[line].index(needle)
+        for _ in range(occurrence):
+            column = overload_lines[line].index(needle, column + 1)
+        return {"textDocument": {"uri": overload_uri}, "position": {"line": line, "character": column + skip}}
+
+    def targets(needle, occurrence=0):
+        found = client.request("textDocument/definition", overload_at(needle, occurrence=occurrence))
+        found = found if isinstance(found, list) else [found] if found else []
+        return sorted(x["range"]["start"]["line"] for x in found)
+
+    for needle, line, why in [
+        ("pick(v);", 1, "a float2 argument"),
+        ("pick(1.0)", 0, "a literal float, which fits float better than half3"),
+        ("pick(float3", 1, "a swizzle of a constructor"),
+        ("shade(surface)", 4, "a struct argument"),
+        ("shade(surface.normal", 5, "an operation on a field"),
+        ("pick(normalize", 1, "an intrinsic that returns its argument's size"),
+        ("pick(v.x", 0, "a component plus a literal int"),
+        ("pick(half3", 2, "two arguments, the second for a parameter with a default value"),
+        ("pick(lerp", 1, "an intrinsic that returns its T argument's type"),
+        ("mix(v, v)", 7, "two float2 arguments"),
+    ]:
+        found = targets(needle)
+        check(found == [line], f"definition picks the overload for {why}: {found}")
+    check(targets("pick(pick", 0) == [0] and targets("pick(v));") == [1],
+          "a call whose argument is another call takes that call's return type: " + str([targets("pick(pick"), targets("pick(v));")]))
+    check(targets("pick(unknownThing)") == [0, 1, 2], "an argument of unknown type goes to every overload: " + str(targets("pick(unknownThing)")))
+    check(targets("pick(float2") == [1], "definition on an overload's own name is that overload: " + str(targets("pick(float2")))
+    hover = client.request("textDocument/hover", overload_at("pick(v);"))
+    check(hover is not None and "float pick(float2 x)" in hover["contents"]["value"], "hover shows the overload the arguments choose")
+    helped = client.request("textDocument/signatureHelp", overload_at("mix(v, v)", len("mix(v, ")))
+    check(helped is not None and helped["activeSignature"] == 1 and helped["activeParameter"] == 1,
+          "signature help chooses the overload the arguments typed so far fit: " + str(helped and helped["activeSignature"]))
+    helped = client.request("textDocument/signatureHelp", overload_at("pick(v);", len("pick(")))
+    check(helped is not None and helped["activeSignature"] == 0, "and the first with room before any is typed")
+    with tempfile.TemporaryDirectory() as temp:
+        folder = pathlib.Path(temp).resolve()
+        (folder / "Lib.hlsl").write_text("float tint(float x) { return x; }\nfloat3 tint(float3 x) { return x; }\n", encoding="utf-8")
+        main_text = '#include "Lib.hlsl"\nfloat3 f(float3 c) { return tint(c); }\n'
+        (folder / "Main.hlsl").write_text(main_text, encoding="utf-8")
+        main_uri = uri_for(folder / "Main.hlsl")
+        client.notify("textDocument/didOpen", {"textDocument": {"uri": main_uri, "languageId": "hlsl", "version": 1, "text": main_text}})
+        found = client.request("textDocument/definition", {"textDocument": {"uri": main_uri},
+                                                           "position": {"line": 1, "character": main_text.splitlines()[1].index("tint(") + 1}})
+        check(found is not None and not isinstance(found, list) and found["uri"].endswith("Lib.hlsl") and found["range"]["start"]["line"] == 1,
+              "definition picks among the overloads of an included file: " + str(found))
+        client.notify("textDocument/didClose", {"textDocument": {"uri": main_uri}})
+
     print("references / highlights / rename")
     refs_source = "\n".join([
         'Shader "Tests/References"',

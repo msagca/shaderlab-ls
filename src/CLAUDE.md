@@ -28,7 +28,7 @@ Never mix them up.
 | --- | --- |
 | `common/` | `Span`, `Diagnostic`, `LineIndex`; string and path helpers (`pathKey` for comparing paths); `RecentCache`, the bounded map for per-file caches. |
 | `shaderlab/` | ShaderLab lexer, parser (syntax and value diagnostics) and `model.hpp` (`ShaderFile`). `reference.cpp` holds the keyword, command and pragma tables from the Unity manual. |
-| `hlsl/` | Error-tolerant HLSL lexer and `scanHlsl` (declarations, pragmas, includes; no preprocessing), `localBindings` for block scopes, and the `builtins.cpp` tables of keywords, types, intrinsics and methods. |
+| `hlsl/` | Error-tolerant HLSL lexer and `scanHlsl` (declarations, pragmas, includes; no preprocessing), `localBindings` for block scopes, the `builtins.cpp` tables of keywords, types, intrinsics and methods, and `types` (signatures, how an argument fits a parameter, overload choice, the types of operations and intrinsic calls). |
 | `analysis/` | `analyze()`, `#pragma` and entry point checks, include resolution (`includedFiles`), `conditionals` (three-valued `#if` evaluation), `variant` (keyword choice), and `hlsl_check` (compiling with FXC or DXC and mapping messages back). |
 | `compiler/` | `HlslCompiler` with FXC (`d3dcompiler_47.dll`, Windows) and DXC (loaded at run time), plus their message parsers. |
 | `unity/` | `UnityProject`: finding the project and editor, `UNITY_VERSION`, and resolving package includes. `unityDefines`: the macros Unity defines for a platform, from the tables in `unity/defines/`, measured by `tools/unity-defines` and compiled in by CMake. |
