@@ -23,4 +23,8 @@ bool allowsNone(const HlslPragma &pragma);
 // The keywords of a set the variant enables; empty for none. Without a choice, Unity's default: the first keyword,
 // unless it is "_" or the set is a lone shader_feature keyword, which is off.
 std::vector<std::string> enabledKeywords(const HlslPragma &pragma, const VariantChoice &choice);
+// The keywords of a #pragma shortcut such as multi_compile_fog that the document or the `keywords` setting enables.
+// Unity doesn't say how a shortcut's keywords group into sets, so it has no default variant: a keyword not chosen may
+// be on or off.
+std::vector<std::string> chosenShortcutKeywords(const HlslPragma &pragma, const VariantChoice &choice);
 } // namespace sls

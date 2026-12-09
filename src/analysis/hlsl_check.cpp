@@ -172,7 +172,7 @@ namespace {
     // `defines` setting, which win over the table.
     std::vector<ShaderDefine> baseDefines(int target) const {
       DefineMap defines;
-      if (auto unity = unityDefines(project_->editorVersion(), options_.platform, target))
+      if (auto unity = unityDefines(project_->editorVersion(), options_.platform, target, a_.kind == DocumentKind::Compute))
         defines = unity->compile;
       else if (options_.platform == "d3d11")
         defines = {{"SHADER_API_D3D11", "1"}, {"SHADER_API_DESKTOP", "1"}};
@@ -221,6 +221,7 @@ namespace {
       std::vector<Stage> stages;
       std::vector<ShaderDefine> keywordDefines;
       std::vector<std::string> dynamicKeywords;
+      std::vector<std::pair<int, std::vector<std::string>>> keywordTargets;
       auto has = [](const HlslPragma &pragma, std::initializer_list<std::string_view> names) {
         return std::any_of(pragma.args.begin(), pragma.args.end(), [&](const PragmaArg &arg) {
           return std::find(names.begin(), names.end(), arg.text) != names.end();
@@ -240,7 +241,14 @@ namespace {
         if (name == "surface")
           surface = true;
         if (name == "target" && !pragma->args.empty() && targetValue(pragma->args[0].text) > 0) {
-          target = targetValue(pragma->args[0].text);
+          if (pragma->args.size() == 1) {
+            target = targetValue(pragma->args[0].text);
+          } else {
+            // "#pragma target 4.5 KEYWORD ...": the target of the variants with any of the keywords.
+            keywordTargets.push_back({targetValue(pragma->args[0].text), {}});
+            for (size_t i = 1; i < pragma->args.size(); ++i)
+              keywordTargets.back().second.push_back(pragma->args[i].text);
+          }
         }
         // Features that only shader model 5 provides raise the compile target, as Unity does.
         if (name == "require" && has(*pragma, {"compute", "randomwrite", "uav", "tesshw", "tessellation", "msaatex", "cubearray", "interpolators32", "mrt8", "sparsetex", "setrtarrayindexfromanyshader", "inlineraytracing"})) {
@@ -270,9 +278,22 @@ namespace {
             stages.push_back({arg.text, "cs", "SHADER_STAGE_COMPUTE", arg.span});
           }
         }
-        if (ref::isKeywordPragma(name))
+        if (ref::isKeywordPragma(name) || ref::isShortcutKeywordPragma(name))
           selectKeywords(*pragma, keywordDefines, dynamicKeywords);
       }
+      // The variant's keywords and the program's stages may raise the target, as Unity does.
+      std::vector<std::string> enabled, stagePragmas;
+      for (const ShaderDefine &define : keywordDefines)
+        enabled.push_back(define.name);
+      for (const auto &[value, keywords] : keywordTargets) {
+        if (std::ranges::any_of(keywords, [&](const std::string &k) { return std::ranges::find(enabled, k) != enabled.end(); }))
+          target = std::max(target, value);
+      }
+      for (const Stage &stage : stages) {
+        if (stage.prefix == "gs" || stage.prefix == "hs" || stage.prefix == "ds")
+          stagePragmas.push_back(stage.prefix == "gs" ? "geometry" : stage.prefix == "hs" ? "hull" : "domain");
+      }
+      target = unityRaisedTarget(project_->editorVersion(), options_.platform, target, stagePragmas, enabled);
       compiler_ = choose(useDxc && !neverDxc);
       if (!compiler_)
         return;
@@ -359,6 +380,8 @@ namespace {
         return;
       }
       for (const std::string &keyword : enabledKeywords(pragma, {options_.variant, options_.keywords}))
+        defines.push_back({keyword, "1"});
+      for (const std::string &keyword : chosenShortcutKeywords(pragma, {options_.variant, options_.keywords}))
         defines.push_back({keyword, "1"});
     }
     void add(Span span, Severity severity, std::string message, std::string code = {}, std::optional<RelatedLocation> related = std::nullopt) {

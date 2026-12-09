@@ -165,7 +165,8 @@ namespace {
     MacroState state;
     state.closed = a.kind != DocumentKind::HlslInclude;
     state.elsewhere = std::move(elsewhere);
-    int target = a.kind == DocumentKind::Compute ? 50 : 25;
+    bool compute = a.kind == DocumentKind::Compute;
+    int target = compute ? 50 : 25;
     // The program's pragmas, and those of the files it includes with #include_with_pragmas, whose keyword sets are
     // its own as much as the ones it writes out.
     std::vector<const HlslPragma *> pragmas;
@@ -183,25 +184,56 @@ namespace {
         }
       }
     }
-    {
-      for (const HlslPragma *pragmaPointer : pragmas) {
-        const HlslPragma &pragma = *pragmaPointer;
-        if (pragma.name == "target" && !pragma.args.empty() && targetOf(pragma.args[0].text) > 0)
+    // "#pragma target 4.5 KEYWORD ...": the target of the variants with any of the keywords.
+    std::vector<std::pair<int, std::vector<std::string>>> keywordTargets;
+    std::vector<std::string> stagePragmas;
+    bool unmeasuredShortcut = false;
+    for (const HlslPragma *pragmaPointer : pragmas) {
+      const HlslPragma &pragma = *pragmaPointer;
+      if (pragma.name == "target" && !pragma.args.empty() && targetOf(pragma.args[0].text) > 0) {
+        if (pragma.args.size() == 1) {
           target = targetOf(pragma.args[0].text);
-        if (!ref::isKeywordPragma(pragma.name))
-          continue;
-        // A program knows its variant; an include block is compiled into every program, each with its own.
-        std::vector<std::string> enabled = program ? enabledKeywords(pragma, variant) : std::vector<std::string>();
-        for (const PragmaArg &arg : pragma.args) {
-          if (isNoKeyword(arg.text))
-            continue;
-          if (std::find(enabled.begin(), enabled.end(), arg.text) != enabled.end())
-            state.defined[arg.text] = 1;
-          else if (program)
-            state.undefined.insert(arg.text);
+        } else {
+          keywordTargets.push_back({targetOf(pragma.args[0].text), {}});
+          for (size_t i = 1; i < pragma.args.size(); ++i)
+            keywordTargets.back().second.push_back(pragma.args[i].text);
         }
       }
+      if (pragma.name == "geometry" || pragma.name == "hull" || pragma.name == "domain")
+        stagePragmas.push_back(pragma.name);
+      // A shortcut's keywords are known by name only, so a variant may have any of them unless the document or the
+      // `keywords` setting says.
+      if (ref::isShortcutKeywordPragma(pragma.name)) {
+        auto keywords = unityShortcutKeywords(pragma.name);
+        if (!keywords)
+          unmeasuredShortcut = true;
+        std::vector<std::string> chosen = program ? chosenShortcutKeywords(pragma, variant) : std::vector<std::string>();
+        for (const std::string &keyword : keywords ? *keywords : std::vector<std::string>()) {
+          if (std::ranges::find(chosen, keyword) != chosen.end())
+            state.defined[keyword] = 1;
+          else if (program && std::ranges::find(variant.document, "!" + keyword) != variant.document.end())
+            state.undefined.insert(keyword);
+          else
+            state.unknown.insert(keyword);
+        }
+        continue;
+      }
+      if (!ref::isKeywordPragma(pragma.name))
+        continue;
+      // A program knows its variant; an include block is compiled into every program, each with its own.
+      std::vector<std::string> enabled = program ? enabledKeywords(pragma, variant) : std::vector<std::string>();
+      for (const PragmaArg &arg : pragma.args) {
+        if (isNoKeyword(arg.text))
+          continue;
+        if (std::find(enabled.begin(), enabled.end(), arg.text) != enabled.end())
+          state.defined[arg.text] = 1;
+        else if (program)
+          state.undefined.insert(arg.text);
+      }
     }
+    // Without the keywords a shortcut no table measured, a name the program never declares may be one of them.
+    if (unmeasuredShortcut)
+      state.closed = false;
     if (!program && a.kind == DocumentKind::ShaderLab) {
       for (const HlslUnit &other : a.units) {
         for (const HlslPragma &pragma : other.scan.pragmas) {
@@ -210,22 +242,54 @@ namespace {
         }
       }
     }
+    // The target Unity compiles at: the variant's keywords and the program's stages may raise it. With keywords the
+    // variant may or may not have, `target` is the lowest it may be and `highest` the highest.
+    std::vector<std::string> on, maybe;
+    for (const auto &[name, value] : state.defined)
+      on.push_back(name);
+    maybe = on;
+    maybe.insert(maybe.end(), state.unknown.begin(), state.unknown.end());
+    int highest = target;
+    for (const auto &[value, keywords] : keywordTargets) {
+      if (std::ranges::any_of(keywords, [&](const std::string &k) { return std::ranges::find(on, k) != on.end(); }))
+        target = std::max(target, value);
+      if (std::ranges::any_of(keywords, [&](const std::string &k) { return std::ranges::find(maybe, k) != maybe.end(); }))
+        highest = std::max(highest, value);
+    }
+    target = unityRaisedTarget(project->editorVersion(), options.platform, target, stagePragmas, on);
+    highest = unityRaisedTarget(project->editorVersion(), options.platform, std::max(highest, target), stagePragmas, maybe);
     // What Unity defines on the platform, as measured in Unity. Without a table that has the platform, Direct3D 11's two
     // that are certain, and definedElsewhere leaves the rest of Unity's names unknown.
-    if (auto unity = unityDefines(project->editorVersion(), options.platform, program ? target : 0)) {
+    if (auto unity = unityDefines(project->editorVersion(), options.platform, program ? target : 0, compute)) {
       for (const auto &[name, value] : unity->defined)
         state.defined[name] = defineValue(value);
       state.unknown.insert(unity->unknown.begin(), unity->unknown.end());
       state.undefined.insert(unity->undefined.begin(), unity->undefined.end());
+      // What a raise the variant may or may not have would change is not known.
+      auto raised = program && highest != target ? unityDefines(project->editorVersion(), options.platform, highest, compute) : std::nullopt;
+      for (const auto &[name, value] : raised ? raised->defined : DefineMap()) {
+        auto ours = unity->defined.find(name);
+        if (ours == unity->defined.end() || ours->second != value) {
+          state.unknown.insert(name);
+          state.defined.erase(name);
+          state.undefined.erase(name);
+        }
+      }
+      for (const auto &[name, value] : raised ? unity->defined : DefineMap()) {
+        if (!raised->defined.contains(name)) {
+          state.unknown.insert(name);
+          state.defined.erase(name);
+        }
+      }
     } else if (options.platform == "d3d11") {
       state.defined["SHADER_API_D3D11"] = 1;
       state.defined["SHADER_API_DESKTOP"] = 1;
     }
     // An include block's target is each program's, which may raise it. A table's SHADER_TARGET wins over the pragma's:
     // Unity gives 35 for 4.0 and 45 for 5.0.
-    if (!program)
+    if (!program || (highest != target && !state.defined.contains("SHADER_TARGET")))
       state.unknown.insert("SHADER_TARGET");
-    else if (!state.defined.contains("SHADER_TARGET"))
+    else if (!state.defined.contains("SHADER_TARGET") && !state.unknown.contains("SHADER_TARGET"))
       state.defined["SHADER_TARGET"] = target;
     if (project->versionMacro() > 0)
       state.defined["UNITY_VERSION"] = project->versionMacro();
@@ -352,7 +416,10 @@ namespace {
         std::string variant;
         for (size_t v : visible) {
           for (const HlslPragma &pragma : a.units[v].scan.pragmas) {
-            for (const std::string &keyword : program ? enabledKeywords(pragma, options.variant) : std::vector<std::string>())
+            std::vector<std::string> enabled = program ? enabledKeywords(pragma, options.variant) : std::vector<std::string>();
+            if (program && enabled.empty())
+              enabled = chosenShortcutKeywords(pragma, options.variant);
+            for (const std::string &keyword : enabled)
               variant += (variant.empty() ? "" : ", ") + keyword;
           }
         }

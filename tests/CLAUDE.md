@@ -28,6 +28,9 @@ with it, and accept both compilers' wording.
 workspace walk reads, so a test reaches the limit with a few files. `SHADERLAB_LS_DEFINES_DIR` names a folder of define
 tables to read instead of the ones built in, so a test decides what each platform defines.
 
+`unity/` holds shaders whose output from Unity's preprocessor, captured by `tools/unity-defines`, is in
+`unity/captured/`; the `unity captures` section compares it with what the server dims. See `unity/README.md`.
+
 Fixtures may be checked out with CRLF. A test that depends on line endings builds its text with LF itself. Editors
 strip trailing spaces from files, so completion positions after a space are added in the test, not in the fixture.
 

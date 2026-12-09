@@ -16,11 +16,15 @@ namespace {
     std::map<int, DefineMap> targets; // by SHADER_TARGET's value: 25 for 2.5
     std::map<std::string, DefineMap, std::less<>> stages; // by the table's stage name: vertex, fragment
     DefineMap settings;
+    // The target a geometry, hull or domain pragma, or a keyword such as INSTANCING_ON, raises a program to.
+    std::map<std::string, int, std::less<>> pragmaTargets, keywordTargets;
+    std::optional<DefineMap> compute; // measured only for the editor's own graphics APIs
   };
   using Version = std::array<int, 2>; // major, minor
   struct Table {
     Version version{};
     std::set<std::string, std::less<>> probed;
+    std::map<std::string, std::vector<std::string>, std::less<>> shortcuts; // multi_compile_fog: its keywords
     std::map<std::string, Platform, std::less<>> platforms;
   };
   // "6000.0.32f1" or "6000.0" as {6000, 0}.
@@ -46,6 +50,14 @@ namespace {
       return std::nullopt;
     return (text[0] - '0') * 10 + (text[2] - '0');
   }
+  std::map<std::string, int, std::less<>> targetMap(const json &object) {
+    std::map<std::string, int, std::less<>> result;
+    for (const auto &[name, value] : object.items()) {
+      if (auto target = value.is_string() ? parseTarget(value.get<std::string>()) : std::nullopt)
+        result[name] = *target;
+    }
+    return result;
+  }
   DefineMap defineMap(const json &object) {
     DefineMap result;
     for (const auto &[name, value] : object.items()) {
@@ -70,6 +82,14 @@ namespace {
           table.probed.insert(name.get<std::string>());
       }
     }
+    json shortcuts = root.value("shortcuts", json::object());
+    for (const auto &[name, keywords] : shortcuts.items()) {
+      std::vector<std::string> &list = table.shortcuts[name];
+      for (const json &keyword : keywords.is_array() ? keywords : json::array()) {
+        if (keyword.is_string())
+          list.push_back(keyword.get<std::string>());
+      }
+    }
     for (const auto &[name, entry] : root["platforms"].items()) {
       if (!entry.is_object())
         continue;
@@ -84,6 +104,10 @@ namespace {
       }
       for (const auto &[stage, defines] : stages.items())
         platform.stages[stage] = defineMap(defines);
+      platform.pragmaTargets = targetMap(entry.value("pragmaTargets", json::object()));
+      platform.keywordTargets = targetMap(entry.value("keywordTargets", json::object()));
+      if (entry.contains("compute") && entry["compute"].is_object())
+        platform.compute = defineMap(entry["compute"]);
       // Every platform Unity compiles for defines SHADER_TARGET, so an entry without it is a failed measurement, such
       // as WebGPU in a project that doesn't use it. Kept, it would leave every probed name undefined.
       bool measured = platform.base.contains("SHADER_TARGET") ||
@@ -161,51 +185,75 @@ namespace {
       return "ds";
     return stage;
   }
-} // namespace
-std::optional<UnityDefines> unityDefines(std::string_view editorVersion, std::string_view platformName, int target) {
-  const std::vector<Table> &all = tables();
-  if (all.empty())
-    return std::nullopt;
-  // The table of the project's minor version, else the newest.
-  auto version = parseVersion(editorVersion);
-  const Table *chosen = nullptr;
-  for (const Table &table : all) {
-    if (version && table.version == *version)
-      chosen = &table;
+  // The table of the project's minor version, else the newest; null when none is bundled. `exact` says which.
+  const Table *chooseTable(std::string_view editorVersion, bool &exact) {
+    const std::vector<Table> &all = tables();
+    exact = false;
+    if (all.empty())
+      return nullptr;
+    auto version = parseVersion(editorVersion);
+    for (const Table &table : all) {
+      if (version && table.version == *version) {
+        exact = true;
+        return &table;
+      }
+    }
+    return &*std::max_element(all.begin(), all.end(), [](const Table &a, const Table &b) { return a.version < b.version; });
   }
-  bool exact = chosen != nullptr;
+  // What a platform defines in a compute shader, with what is not known for #if, as AtTarget has it: the compute
+  // measurement, or else the defines at `target`, of which what the target adds is not known. Unity compiles compute
+  // shaders at a target of its own, which the graphics targets need not match.
+  AtTarget atCompute(const Platform &platform, int target) {
+    if (platform.compute)
+      return {*platform.compute, {}};
+    AtTarget result = atTarget(platform, target);
+    auto part = platform.targets.upper_bound(target);
+    if (part != platform.targets.begin()) {
+      for (const auto &[name, value] : std::prev(part)->second)
+        result.varying.insert(name);
+    }
+    return result;
+  }
+} // namespace
+std::optional<UnityDefines> unityDefines(std::string_view editorVersion, std::string_view platformName, int target, bool compute) {
+  bool exact = false;
+  const Table *chosen = chooseTable(editorVersion, exact);
   if (!chosen)
-    chosen = &*std::max_element(all.begin(), all.end(), [](const Table &a, const Table &b) { return a.version < b.version; });
+    return std::nullopt;
   auto platform = chosen->platforms.find(platformName);
   if (platform == chosen->platforms.end())
     return std::nullopt;
+  auto at = [&](const Platform &p) { return compute ? atCompute(p, target) : atTarget(p, target); };
   UnityDefines result;
-  AtTarget at = atTarget(platform->second, target);
-  result.defined = at.defined;
-  result.unknown = std::move(at.varying);
-  result.compile = at.defined;
+  AtTarget ours = at(platform->second);
+  result.defined = ours.defined;
+  result.unknown = ours.varying;
+  result.compile = ours.defined;
   result.compile.insert(platform->second.settings.begin(), platform->second.settings.end());
   for (const auto &[name, value] : platform->second.settings)
     result.unknown.insert(name);
-  // A program's #if is looked at for all its stages together, so what one stage adds is not known there.
-  for (const auto &[stage, part] : platform->second.stages) {
-    result.stages[std::string(stagePrefix(stage))] = part;
-    for (const auto &[name, value] : part)
-      result.unknown.insert(name);
+  // A program's #if is looked at for all its stages together, so what one stage adds is not known there. A compute
+  // measurement has its one stage's defines in it already.
+  if (!compute || !platform->second.compute) {
+    for (const auto &[stage, part] : platform->second.stages) {
+      result.stages[std::string(stagePrefix(stage))] = part;
+      for (const auto &[name, value] : part)
+        result.unknown.insert(name);
+    }
   }
   // Another version's table may not agree with the one chosen for a version none was measured in.
   if (!exact) {
-    for (const Table &other : all) {
+    for (const Table &other : tables()) {
       auto otherPlatform = other.platforms.find(platformName);
       if (&other == chosen || otherPlatform == other.platforms.end())
         continue;
-      AtTarget theirs = atTarget(otherPlatform->second, target);
+      AtTarget theirs = at(otherPlatform->second);
       for (const auto &[name, value] : theirs.defined) {
-        auto ours = result.defined.find(name);
-        if (ours == result.defined.end() || ours->second != value)
+        auto found = ours.defined.find(name);
+        if (found == ours.defined.end() || found->second != value)
           result.unknown.insert(name);
       }
-      for (const auto &[name, value] : result.defined) {
+      for (const auto &[name, value] : ours.defined) {
         if (!theirs.defined.contains(name))
           result.unknown.insert(name);
       }
@@ -220,9 +268,59 @@ std::optional<UnityDefines> unityDefines(std::string_view editorVersion, std::st
   }
   for (const std::string &name : result.unknown)
     result.defined.erase(name);
-  for (const std::string &name : chosen->probed) {
+  // Not defined: the SHADER_ names looked for, and the names Unity defines on another platform, such as
+  // UNITY_PLATFORM_ANDROID, where this one doesn't.
+  // A compute shader on a platform with no compute measurement may have what another's has, SHADER_STAGE_COMPUTE.
+  std::set<std::string, std::less<>> measured = chosen->probed;
+  auto add = [&](const DefineMap &part) {
+    for (const auto &[name, value] : part)
+      measured.insert(name);
+  };
+  for (const auto &[name, other] : chosen->platforms) {
+    add(other.base);
+    for (const auto &[target, part] : other.targets)
+      add(part);
+    for (const auto &[stage, part] : other.stages)
+      add(part);
+    if (other.compute && (!compute || platform->second.compute))
+      add(*other.compute);
+  }
+  for (const std::string &name : measured) {
     if (!result.defined.contains(name) && !result.unknown.contains(name))
       result.undefined.insert(name);
+  }
+  return result;
+}
+int unityRaisedTarget(std::string_view editorVersion, std::string_view platformName, int target, const std::vector<std::string> &stagePragmas, const std::vector<std::string> &keywords) {
+  bool exact = false;
+  const Table *chosen = chooseTable(editorVersion, exact);
+  if (!chosen)
+    return target;
+  auto platform = chosen->platforms.find(platformName);
+  if (platform == chosen->platforms.end())
+    return target;
+  for (const std::string &pragma : stagePragmas) {
+    if (auto raised = platform->second.pragmaTargets.find(pragma); raised != platform->second.pragmaTargets.end())
+      target = std::max(target, raised->second);
+  }
+  for (const std::string &keyword : keywords) {
+    if (auto raised = platform->second.keywordTargets.find(keyword); raised != platform->second.keywordTargets.end())
+      target = std::max(target, raised->second);
+  }
+  return target;
+}
+std::optional<std::vector<std::string>> unityShortcutKeywords(std::string_view pragma) {
+  std::optional<std::vector<std::string>> result;
+  for (const Table &table : tables()) {
+    auto found = table.shortcuts.find(pragma);
+    if (found == table.shortcuts.end())
+      continue;
+    if (!result)
+      result.emplace();
+    for (const std::string &keyword : found->second) {
+      if (std::find(result->begin(), result->end(), keyword) == result->end())
+        result->push_back(keyword);
+    }
   }
   return result;
 }

@@ -1,8 +1,9 @@
-// Measures the macros Unity's shader compiler defines before a program's code, for shaderlab-ls to bundle. Copy this
-// file into an Editor folder of a Unity project and run Tools > shaderlab-ls > Measure Shader Defines, or run it in
-// batch mode:
+// Measures the macros Unity's shader compiler defines before a program's code, for shaderlab-ls to bundle, and captures
+// what Unity's preprocessor makes of shaderlab-ls's test shaders. Copy this file into an Editor folder of a Unity
+// project and run Tools > shaderlab-ls > Measure Shader Defines, or run it in batch mode:
 //
 //   Unity -batchmode -quit -projectPath <project> -executeMethod ShaderlabLs.MeasureShaderDefines.Batch [-slsOutput <file>]
+//   Unity -batchmode -quit -projectPath <project> -executeMethod ShaderlabLs.MeasureShaderDefines.BatchCapture -slsCaptures <shaderlab-ls>/tests/unity
 //
 // It writes <major>.<minor>.json (6000.0.json), which goes in src/unity/defines/ of shaderlab-ls. See the README next
 // to this file.
@@ -15,12 +16,17 @@
 //
 // for every name that a #if of Unity's own include files tests. Preprocessing a pass for a platform leaves one line
 // for each name Unity defines there, with its value expanded after the quoted name. The passes include nothing, so
-// what is defined is what Unity's compiler itself defines.
+// what is defined is what Unity's compiler itself defines. More passes, with the same list, measure the stages beyond
+// vertex and fragment and what raises a program's target.
+//
+// Unity has no way to preprocess a compute shader, so a compute shader is compiled instead, and its errors carry the
+// answer: see MeasureCompute.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using UnityEditor;
@@ -57,6 +63,25 @@ namespace ShaderlabLs
         // shaderlab-ls's names for #pragma target, and the value SHADER_TARGET has for each.
         static readonly string[] Targets = { "2.0", "2.5", "3.0", "3.5", "4.0", "4.5", "4.6", "5.0" };
         static readonly (string Name, ShaderType Type)[] Stages = { ("vertex", ShaderType.Vertex), ("fragment", ShaderType.Fragment) };
+        // The stages a pass may add, measured at target 5.0, which all of them run at.
+        static readonly (string Name, ShaderType Type)[] MoreStages = { ("geometry", ShaderType.Geometry), ("hull", ShaderType.Hull), ("domain", ShaderType.Domain) };
+        // Keywords that may raise a program's target in the variants that have them.
+        static readonly string[] RaisingKeywords = { "INSTANCING_ON", "PROCEDURAL_INSTANCING_ON", "DOTS_INSTANCING_ON", "STEREO_INSTANCING_ON", "STEREO_MULTIVIEW_ON", "UNITY_SINGLE_PASS_STEREO" };
+        // A keyword of the probe's own, to see that "#pragma target 4.5 KEYWORD" raises the target only where it is on.
+        const string TargetKeyword = "SLS_PROBE_KEYWORD";
+        // The #pragma shortcuts that declare keywords of their own, as shaderlab-ls's pragma table lists them.
+        static readonly string[] Shortcuts =
+        {
+            "multi_compile_fog", "multi_compile_fwdadd", "multi_compile_fwdadd_fullshadows", "multi_compile_fwdbase", "multi_compile_fwdbasealpha",
+            "multi_compile_instancing", "multi_compile_lightpass", "multi_compile_particles", "multi_compile_prepassfinal",
+            "multi_compile_shadowcaster", "multi_compile_shadowcollector",
+        };
+        // The probe's passes after the one per target.
+        static readonly int StagesPass = Targets.Length; // target 5.0 with geometry, hull and domain
+        static readonly int GeometryPass = Targets.Length + 1; // target 2.0 with geometry
+        static readonly int TessellationPass = Targets.Length + 2; // target 2.0 with hull and domain
+        static readonly int KeywordPasses = Targets.Length + 3; // target 2.0 with one of RaisingKeywords each
+        static readonly int TargetKeywordPass = KeywordPasses + RaisingKeywords.Length; // target 2.0, and 4.5 with TargetKeyword
         const string ProbeFolder = "Assets/ShaderlabLsProbe";
         [MenuItem("Tools/shaderlab-ls/Measure Shader Defines")]
         static void Menu()
@@ -70,6 +95,21 @@ namespace ShaderlabLs
             int at = Array.IndexOf(args, "-slsOutput");
             Run(at >= 0 && at + 1 < args.Length ? args[at + 1] : DefaultOutput());
         }
+        [MenuItem("Tools/shaderlab-ls/Capture Test Shaders")]
+        static void CaptureMenu()
+        {
+            string folder = EditorUtility.OpenFolderPanel("shaderlab-ls's tests/unity folder", "", "");
+            if (!string.IsNullOrEmpty(folder))
+                EditorUtility.RevealInFinder(Capture(folder));
+        }
+        public static void BatchCapture()
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            int at = Array.IndexOf(args, "-slsCaptures");
+            if (at < 0 || at + 1 >= args.Length)
+                throw new ArgumentException("-slsCaptures <shaderlab-ls>/tests/unity is required");
+            Capture(args[at + 1]);
+        }
         static string DefaultOutput()
         {
             return Path.GetFullPath(Path.Combine(Application.dataPath, "..", VersionKey() + ".json"));
@@ -79,6 +119,17 @@ namespace ShaderlabLs
         {
             string[] parts = Application.unityVersion.Split('.');
             return parts.Length >= 2 ? parts[0] + "." + parts[1] : Application.unityVersion;
+        }
+        // A platform's measurements, written out as its entry in the table.
+        class Entry
+        {
+            public string Compiler, BuildTarget;
+            public SortedDictionary<string, string> Base, Settings;
+            public SortedDictionary<string, string>[] Targets;
+            public List<(string Name, SortedDictionary<string, string> Defines)> Stages = new List<(string, SortedDictionary<string, string>)>();
+            public SortedDictionary<string, string> PragmaTargets = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            public SortedDictionary<string, string> KeywordTargets = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            public SortedDictionary<string, string> Compute;
         }
         static string Run(string output)
         {
@@ -98,21 +149,36 @@ namespace ShaderlabLs
                 // SHADER_API_DESKTOP and SHADER_API_MOBILE are in the settings enum, but the build target decides them.
                 var settings = new HashSet<string>(Enum.GetNames(typeof(BuiltinShaderDefine)));
                 settings.ExceptWith(new[] { "SHADER_API_DESKTOP", "SHADER_API_MOBILE" });
+                var entries = new List<(string Name, Entry Entry)>();
+                foreach (Platform platform in Platforms)
+                {
+                    Entry entry = MeasurePlatform(platform, subshader, settings, problems);
+                    if (entry != null)
+                        entries.Add((platform.Name, entry));
+                }
+                foreach (var (name, defines) in MeasureCompute(names.ToList(), settings, problems))
+                {
+                    Entry entry = entries.FirstOrDefault(e => e.Name == name).Entry;
+                    if (entry != null)
+                        entry.Compute = defines;
+                }
+                SortedDictionary<string, List<string>> shortcuts = MeasureShortcuts(problems);
                 json.Append("{\n");
                 json.Append("  \"unity\": ").Append(Quote(Application.unityVersion)).Append(",\n");
                 // The SHADER_ names looked for, which the server takes as not defined where no measurement defines
                 // them. A SHADER_ name not looked for stays unknown, as no #if of Unity's tests it.
                 json.Append("  \"probed\": [").Append(string.Join(", ", names.Where(n => n.StartsWith("SHADER_", StringComparison.Ordinal)).Select(Quote))).Append("],\n");
-                json.Append("  \"platforms\": {");
-                bool first = true;
-                foreach (Platform platform in Platforms)
+                json.Append("  \"shortcuts\": {");
+                bool firstShortcut = true;
+                foreach (var shortcut in shortcuts)
                 {
-                    string entry = MeasurePlatform(platform, subshader, settings, problems);
-                    if (entry == null)
-                        continue;
-                    json.Append(first ? "\n" : ",\n").Append("    ").Append(Quote(platform.Name)).Append(": ").Append(entry);
-                    first = false;
+                    json.Append(firstShortcut ? "\n" : ",\n").Append("    ").Append(Quote(shortcut.Key)).Append(": [").Append(string.Join(", ", shortcut.Value.Select(Quote))).Append("]");
+                    firstShortcut = false;
                 }
+                json.Append("\n  },\n");
+                json.Append("  \"platforms\": {");
+                for (int i = 0; i < entries.Count; ++i)
+                    json.Append(i == 0 ? "\n" : ",\n").Append("    ").Append(Quote(entries[i].Name)).Append(": ").Append(Write(entries[i].Entry));
                 json.Append("\n  }\n}\n");
             }
             finally
@@ -171,17 +237,29 @@ namespace ShaderlabLs
             names.ExceptWith(new[] { "ENDHLSL", "ENDCG", "ENDGLSL" });
             return names;
         }
+        // The pragmas of each pass of the probe shader, in the order of the pass indices above.
+        static List<string> ProbePasses()
+        {
+            var passes = Targets.Select(target => "#pragma target " + target + "\n").ToList();
+            passes.Add("#pragma target 5.0\n#pragma geometry geom\n#pragma hull hull\n#pragma domain domain\n");
+            passes.Add("#pragma target 2.0\n#pragma geometry geom\n");
+            passes.Add("#pragma target 2.0\n#pragma hull hull\n#pragma domain domain\n");
+            foreach (string keyword in RaisingKeywords)
+                passes.Add("#pragma target 2.0\n#pragma multi_compile _ " + keyword + "\n");
+            passes.Add("#pragma target 2.0\n#pragma target 4.5 " + TargetKeyword + "\n#pragma multi_compile _ " + TargetKeyword + "\n");
+            return passes;
+        }
         static string ProbeShader(IEnumerable<string> names)
         {
             var probe = new StringBuilder();
             foreach (string name in names)
                 probe.Append("#ifdef ").Append(name).Append("\nsls_def \"").Append(name).Append("\" ").Append(name).Append(" sls_end\n#endif\n");
             var shader = new StringBuilder("Shader \"Hidden/ShaderlabLsProbe\"\n{\n    SubShader\n    {\n");
-            foreach (string target in Targets)
+            foreach (string pragmas in ProbePasses())
             {
                 shader.Append("        Pass\n        {\n            HLSLPROGRAM\n");
                 shader.Append("            #pragma vertex vert\n            #pragma fragment frag\n");
-                shader.Append("            #pragma target ").Append(target).Append('\n');
+                shader.Append(pragmas);
                 shader.Append(probe);
                 shader.Append("float4 vert(float4 position : POSITION) : SV_POSITION { return position; }\n");
                 shader.Append("half4 frag() : SV_Target { return 0; }\n");
@@ -191,11 +269,49 @@ namespace ShaderlabLs
             return shader.ToString();
         }
         static readonly Regex Defined = new Regex("sls_def\\s+\"([A-Za-z0-9_]+)\"(.*?)sls_end", RegexOptions.Singleline);
+        // The defines one stage of one pass gets: null where it gave no code. Vulkan, OpenGL Core and OpenGL ES give none
+        // for the fragment stage alone and report success. WebGPU, unless the project uses it, gives code for the vertex
+        // stage that holds none of the probe's lines, which would read as nothing defined, so code without them counts
+        // as none, and `foreign` keeps the start of it.
+        static SortedDictionary<string, string> Preprocess(ShaderData.Pass pass, ShaderType type, string[] keywords, ShaderCompilerPlatform compiler, BuildTarget buildTarget, out string failure, ref string foreign)
+        {
+            failure = null;
+            ShaderData.PreprocessedVariant variant = pass.PreprocessVariant(type, keywords, compiler, buildTarget, true);
+            if (!variant.Success)
+            {
+                failure = string.Join("; ", variant.Messages.Select(m => m.message));
+                return null;
+            }
+            if (string.IsNullOrWhiteSpace(variant.PreprocessedCode))
+                return null;
+            var defines = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (Match match in Defined.Matches(variant.PreprocessedCode))
+                defines[match.Groups[1].Value] = Regex.Replace(match.Groups[2].Value, @"\s+", " ").Trim();
+            if (defines.Count == 0)
+            {
+                foreign = foreign ?? variant.PreprocessedCode.Trim();
+                return null;
+            }
+            return defines;
+        }
+        // Takes the settings and the SHADER_STAGE_ names out of `defines`, and gives back the SHADER_STAGE_ names.
+        static SortedDictionary<string, string> SplitStageNames(SortedDictionary<string, string> defines, HashSet<string> settingNames)
+        {
+            foreach (string name in settingNames)
+                defines.Remove(name);
+            var own = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var define in defines.Where(d => d.Key.StartsWith("SHADER_STAGE_", StringComparison.Ordinal)).ToList())
+            {
+                own[define.Key] = define.Value;
+                defines.Remove(define.Key);
+            }
+            return own;
+        }
         // One platform's entry: the defines every target and stage has ("base"), those a target adds ("targets"), those
         // a stage adds ("stages"), and those that come from the project's settings ("settings", the BuiltinShaderDefine
-        // names: color space, lightmap encoding and the like), which another project may not have. Null when the
-        // platform can't be measured here.
-        static string MeasurePlatform(Platform platform, ShaderData.Subshader subshader, HashSet<string> settingNames, List<string> problems)
+        // names: color space, lightmap encoding and the like), which another project may not have; then what raises the
+        // target. Null when the platform can't be measured here.
+        static Entry MeasurePlatform(Platform platform, ShaderData.Subshader subshader, HashSet<string> settingNames, List<string> problems)
         {
             ShaderCompilerPlatform compiler = default;
             if (!platform.Compilers.Any(name => Enum.TryParse(name, out compiler)))
@@ -208,9 +324,6 @@ namespace ShaderlabLs
                 problems.Add(platform.Name + ": this editor has no build target " + platform.BuildTarget);
                 return null;
             }
-            // Null where the stage gave no code. Vulkan, OpenGL Core and OpenGL ES give none for the fragment stage alone
-            // and report success. WebGPU, unless the project uses it, gives code for the vertex stage that holds none of
-            // the probe's lines, which would read as nothing defined, so code without them counts as none.
             var measured = new SortedDictionary<string, string>[Targets.Length, Stages.Length];
             string foreign = null;
             for (int t = 0; t < Targets.Length; ++t)
@@ -218,24 +331,12 @@ namespace ShaderlabLs
                 ShaderData.Pass pass = subshader.GetPass(t);
                 for (int s = 0; s < Stages.Length; ++s)
                 {
-                    ShaderData.PreprocessedVariant variant = pass.PreprocessVariant(Stages[s].Type, new string[0], compiler, buildTarget, true);
-                    if (!variant.Success)
+                    measured[t, s] = Preprocess(pass, Stages[s].Type, new string[0], compiler, buildTarget, out string failure, ref foreign);
+                    if (failure != null)
                     {
-                        string messages = string.Join("; ", variant.Messages.Select(m => m.message));
-                        problems.Add(platform.Name + ": preprocessing failed (is its build support installed?): " + messages);
+                        problems.Add(platform.Name + ": preprocessing failed (is its build support installed?): " + failure);
                         return null;
                     }
-                    if (string.IsNullOrWhiteSpace(variant.PreprocessedCode))
-                        continue;
-                    var defines = new SortedDictionary<string, string>(StringComparer.Ordinal);
-                    foreach (Match match in Defined.Matches(variant.PreprocessedCode))
-                        defines[match.Groups[1].Value] = Regex.Replace(match.Groups[2].Value, @"\s+", " ").Trim();
-                    if (defines.Count == 0)
-                    {
-                        foreign = foreign ?? variant.PreprocessedCode.Trim();
-                        continue;
-                    }
-                    measured[t, s] = defines;
                 }
             }
             // A stage counts where every target gave code for it. Where only the vertex stage does, its defines stand for
@@ -263,12 +364,7 @@ namespace ShaderlabLs
             var stageNames = new SortedDictionary<string, string>[Stages.Length];
             foreach (var (t, s) in cells)
             {
-                var defines = measured[t, s];
-                foreach (string name in settingNames)
-                    defines.Remove(name);
-                var own = new SortedDictionary<string, string>(defines.Where(d => d.Key.StartsWith("SHADER_STAGE_", StringComparison.Ordinal)).ToDictionary(d => d.Key, d => d.Value), StringComparer.Ordinal);
-                foreach (string name in own.Keys)
-                    defines.Remove(name);
+                var own = SplitStageNames(measured[t, s], settingNames);
                 if (stageNames[s] == null)
                     stageNames[s] = own;
                 else if (!stageNames[s].SequenceEqual(own))
@@ -288,36 +384,392 @@ namespace ShaderlabLs
             // The three parts must give back every measurement, or the format can't hold what Unity does.
             foreach (var (t, s) in cells)
             {
-                var rebuilt = new SortedDictionary<string, string>(shared, StringComparer.Ordinal);
-                foreach (var define in targets[t].Concat(stages[s]))
-                    rebuilt[define.Key] = define.Value;
+                var rebuilt = Union(shared, targets[t], stages[s]);
                 if (!rebuilt.SequenceEqual(measured[t, s]))
                 {
                     problems.Add(platform.Name + ", target " + Targets[t] + ", " + Stages[s].Name +
-                        ": the defines are not the shared ones plus the target's plus the stage's, so the platform is left out. Measured only: " +
-                        string.Join(", ", measured[t, s].Where(d => !rebuilt.TryGetValue(d.Key, out string v) || v != d.Value).Select(d => d.Key + "=" + d.Value)) +
-                        ". Rebuilt only: " +
-                        string.Join(", ", rebuilt.Where(d => !measured[t, s].TryGetValue(d.Key, out string v) || v != d.Value).Select(d => d.Key + "=" + d.Value)));
+                        ": the defines are not the shared ones plus the target's plus the stage's, so the platform is left out. " + Difference(measured[t, s], rebuilt));
                     return null;
                 }
             }
+            var entry = new Entry { Compiler = compiler.ToString(), BuildTarget = buildTarget.ToString(), Base = shared, Settings = settings, Targets = targets };
             foreach (int s in stagesMeasured)
+                entry.Stages.Add((Stages[s].Name, Union(stages[s], stageNames[s])));
+            if (!stagesMeasured.Contains(0))
             {
-                foreach (var define in stageNames[s])
-                    stages[s][define.Key] = define.Value;
+                problems.Add(platform.Name + ": without the vertex stage, the other stages and what raises the target are not measured");
+                return entry;
             }
-            var entry = new StringBuilder("{\n");
-            entry.Append("      \"compiler\": ").Append(Quote(compiler.ToString())).Append(",\n");
-            entry.Append("      \"buildTarget\": ").Append(Quote(buildTarget.ToString())).Append(",\n");
-            entry.Append("      \"base\": ").Append(Object(shared)).Append(",\n");
-            entry.Append("      \"targets\": {");
+            MeasureMore(platform.Name, subshader, compiler, buildTarget, settingNames, measured, shared, targets, entry, problems);
+            return entry;
+        }
+        // The stages beyond vertex and fragment, and the target that a geometry, hull or domain pragma or one of
+        // RaisingKeywords gives a program at target 2.0. Each is left out, with a warning, where Unity's answer doesn't
+        // fit what the table can say.
+        static void MeasureMore(string name, ShaderData.Subshader subshader, ShaderCompilerPlatform compiler, BuildTarget buildTarget, HashSet<string> settingNames,
+            SortedDictionary<string, string>[,] measured, SortedDictionary<string, string> shared, SortedDictionary<string, string>[] targets,
+            Entry entry, List<string> problems)
+        {
+            string foreign = null;
+            // What a pass's vertex stage gets, without the settings and SHADER_STAGE_ names; null where it can't be had.
+            SortedDictionary<string, string> Vertex(int pass, string[] keywords, string what)
+            {
+                var defines = Preprocess(subshader.GetPass(pass), ShaderType.Vertex, keywords, compiler, buildTarget, out string failure, ref foreign);
+                if (defines == null)
+                {
+                    problems.Add(name + ": " + what + " gave " + (failure != null ? "an error: " + failure : "no code") + ", so it is not measured");
+                    return null;
+                }
+                SplitStageNames(defines, settingNames);
+                return defines;
+            }
+            // The lowest target whose vertex stage gets the same defines; null where none does.
+            string TargetLike(SortedDictionary<string, string> defines)
+            {
+                for (int t = 0; t < Targets.Length; ++t)
+                {
+                    if (defines.SequenceEqual(measured[t, 0]))
+                        return Targets[t];
+                }
+                return null;
+            }
+            void Raise(string what, SortedDictionary<string, string> defines, Action<string> record)
+            {
+                if (defines == null)
+                    return;
+                string target = TargetLike(defines);
+                if (target == null)
+                    problems.Add(name + ": " + what + " at target 2.0 gives defines no target has, so it is not measured. " + Difference(defines, measured[0, 0]));
+                else if (target != Targets[0])
+                    record(target);
+            }
+            // The stages pass runs at 5.0, so its vertex stage must be the plain 5.0 one, and the other stages add to that.
+            var stagesVertex = Vertex(StagesPass, new string[0], "the vertex stage of a pass with geometry, hull and domain");
+            int last = Targets.Length - 1;
+            if (stagesVertex != null && !stagesVertex.SequenceEqual(measured[last, 0]))
+                problems.Add(name + ": a pass with geometry, hull and domain at target 5.0 changes the vertex stage's defines, so its stages are not measured. " + Difference(stagesVertex, measured[last, 0]));
+            else if (stagesVertex != null)
+            {
+                var program = Union(shared, targets[last]);
+                foreach (var (stageName, type) in MoreStages)
+                {
+                    var defines = Preprocess(subshader.GetPass(StagesPass), type, new string[0], compiler, buildTarget, out string failure, ref foreign);
+                    if (defines == null)
+                    {
+                        problems.Add(name + ": the " + stageName + " stage gave " + (failure != null ? "an error: " + failure : "no code") + ", so it is not measured");
+                        continue;
+                    }
+                    var own = SplitStageNames(defines, settingNames);
+                    var missing = program.Where(d => !defines.TryGetValue(d.Key, out string value) || value != d.Value).Select(d => d.Key).ToList();
+                    if (missing.Count > 0)
+                    {
+                        problems.Add(name + ": the " + stageName + " stage lacks defines every stage has at 5.0 (" + string.Join(", ", missing) + "), so it is not measured");
+                        continue;
+                    }
+                    entry.Stages.Add((stageName, Union(Minus(defines, program), own)));
+                }
+            }
+            Raise("a geometry pragma", Vertex(GeometryPass, new string[0], "a pass with a geometry pragma"), target => entry.PragmaTargets["geometry"] = target);
+            Raise("hull and domain pragmas", Vertex(TessellationPass, new string[0], "a pass with hull and domain pragmas"), target =>
+            {
+                entry.PragmaTargets["hull"] = target;
+                entry.PragmaTargets["domain"] = target;
+            });
+            for (int k = 0; k < RaisingKeywords.Length; ++k)
+            {
+                string keyword = RaisingKeywords[k];
+                var defines = Vertex(KeywordPasses + k, new[] { keyword }, keyword);
+                defines?.Remove(keyword);
+                Raise(keyword, defines, target => entry.KeywordTargets[keyword] = target);
+            }
+            // shaderlab-ls raises the target of "#pragma target 4.5 KEYWORD" only in the variants with KEYWORD, as
+            // Unity's manual says. Say so if this editor does otherwise.
+            var without = Vertex(TargetKeywordPass, new string[0], "a pass with #pragma target 4.5 " + TargetKeyword);
+            var with = Vertex(TargetKeywordPass, new[] { TargetKeyword }, "a pass with #pragma target 4.5 " + TargetKeyword + " and the keyword");
+            with?.Remove(TargetKeyword);
+            int at45 = Array.IndexOf(Targets, "4.5");
+            if (without != null && !without.SequenceEqual(measured[0, 0]))
+                problems.Add(name + ": #pragma target 4.5 " + TargetKeyword + " raises the target without the keyword too. " + Difference(without, measured[0, 0]));
+            if (with != null && !with.SequenceEqual(measured[at45, 0]))
+                problems.Add(name + ": #pragma target 4.5 " + TargetKeyword + " doesn't give target 4.5 with the keyword. " + Difference(with, measured[at45, 0]));
+            if (foreign != null)
+                problems.Add(name + ": some code held none of the probe's lines; it begins: " + foreign.Substring(0, Math.Min(foreign.Length, 200)));
+        }
+        // The keywords each of Shortcuts declares, as Unity lists a pass's keywords. Unity gives no way to see how they
+        // group into sets, so shaderlab-ls only learns their names.
+        static SortedDictionary<string, List<string>> MeasureShortcuts(List<string> problems)
+        {
+            var result = new SortedDictionary<string, List<string>>(StringComparer.Ordinal);
+            // GetPassKeywords takes the pass by ref in some editors and by in in others, so it is called by reflection.
+            MethodInfo getPassKeywords = typeof(ShaderUtil).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .FirstOrDefault(m => m.Name == "GetPassKeywords" && m.GetParameters().Length == 2);
+            if (getPassKeywords == null)
+            {
+                problems.Add("this editor has no ShaderUtil.GetPassKeywords, so the shortcuts' keywords are not measured");
+                return result;
+            }
+            var shader = new StringBuilder("Shader \"Hidden/ShaderlabLsShortcuts\"\n{\n    SubShader\n    {\n");
+            foreach (string shortcut in Shortcuts)
+            {
+                shader.Append("        Pass\n        {\n            HLSLPROGRAM\n            #pragma vertex vert\n            #pragma fragment frag\n");
+                shader.Append("            #pragma ").Append(shortcut).Append('\n');
+                shader.Append("float4 vert(float4 position : POSITION) : SV_POSITION { return position; }\n");
+                shader.Append("half4 frag() : SV_Target { return 0; }\n");
+                shader.Append("            ENDHLSL\n        }\n");
+            }
+            shader.Append("    }\n}\n");
+            string path = ProbeFolder + "/Shortcuts.shader";
+            File.WriteAllText(path, shader.ToString());
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            Shader loaded = AssetDatabase.LoadAssetAtPath<Shader>(path);
+            if (loaded == null)
+            {
+                problems.Add("the shortcuts' shader did not import, so their keywords are not measured");
+                return result;
+            }
+            for (int i = 0; i < Shortcuts.Length; ++i)
+            {
+                var keywords = (LocalKeyword[])getPassKeywords.Invoke(null, new object[] { loaded, new PassIdentifier(0, (uint)i) });
+                result[Shortcuts[i]] = keywords.Select(k => k.name).Distinct().OrderBy(k => k, StringComparer.Ordinal).ToList();
+            }
+            return result;
+        }
+        // What a compute shader gets, on each platform the editor compiles compute shaders for: Unity compiles one only
+        // for the editor's graphics APIs, and has no way to preprocess one. So the probe is a kernel whose errors carry
+        // the answer: for every name, a macro that is 1 where the name is defined and 0 where it isn't, and the digits
+        // of a run of names pasted onto sls_c<run>_ make an identifier the kernel uses and never declares. The compiler
+        // names it in an error: "undeclared identifier 'sls_c3_0110...'". A second kernel pastes the value of each
+        // name a platform defines onto sls_v<index>_ the same way. A compiler may stop at its first error, so the runs
+        // not yet answered are compiled again until all are, or a round answers none.
+        static List<(string Platform, SortedDictionary<string, string> Defines)> MeasureCompute(List<string> names, HashSet<string> settingNames, List<string> problems)
+        {
+            var result = new List<(string, SortedDictionary<string, string>)>();
+            const int Run = 60;
+            int runs = (names.Count + Run - 1) / Run;
+            var header = new StringBuilder("#pragma kernel sls_main\nRWStructuredBuffer<int> sls_out;\n#define SLS_CAT(a, b) a##b\n#define SLS_X(a, b) SLS_CAT(a, b)\n");
+            for (int i = 0; i < names.Count; ++i)
+                header.Append("#ifdef ").Append(names[i]).Append("\n#define SLS_B").Append(i).Append(" 1\n#else\n#define SLS_B").Append(i).Append(" 0\n#endif\n");
+            var bits = new Dictionary<string, string[]>(); // by compiler platform, by run
+            var answer = new Regex(@"\bsls_c(\d+)_([01]+)\b");
+            List<int> pending = Enumerable.Range(0, runs).ToList();
+            string firstMessage = null;
+            while (pending.Count > 0)
+            {
+                var source = new StringBuilder(header.ToString()).Append("[numthreads(1, 1, 1)]\nvoid sls_main()\n{\n");
+                foreach (int run in pending)
+                {
+                    string pasted = "sls_c" + run + "_";
+                    for (int i = run * Run; i < Math.Min(names.Count, (run + 1) * Run); ++i)
+                        pasted = "SLS_X(" + pasted + ", SLS_B" + i + ")";
+                    source.Append("    sls_out[").Append(run).Append("] = ").Append(pasted).Append(";\n");
+                }
+                source.Append("}\n");
+                var messages = CompileCompute(source.ToString(), problems);
+                if (messages == null)
+                    return result;
+                firstMessage = firstMessage ?? messages.Select(m => m.message).FirstOrDefault();
+                bool answered = false;
+                foreach (ShaderMessage message in messages)
+                {
+                    Match match = answer.Match(message.message ?? "");
+                    if (!match.Success)
+                        continue;
+                    string platform = message.platform.ToString();
+                    if (!bits.TryGetValue(platform, out string[] runBits))
+                        bits[platform] = runBits = new string[runs];
+                    int run = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+                    if (run < runs && runBits[run] == null)
+                    {
+                        runBits[run] = match.Groups[2].Value;
+                        answered = true;
+                    }
+                }
+                if (!answered)
+                {
+                    problems.Add("compute: the compiler's errors held no answer, so compute shaders are not measured. The first: " + (firstMessage ?? "(none)"));
+                    return result;
+                }
+                pending = Enumerable.Range(0, runs).Where(run => bits.Values.Any(b => b[run] == null)).ToList();
+            }
+            var defined = new Dictionary<string, List<string>>();
+            foreach (var platformBits in bits)
+            {
+                string platform = platformBits.Key;
+                string all = string.Concat(platformBits.Value);
+                if (all.Length != names.Count)
+                {
+                    problems.Add("compute, " + platform + ": " + all.Length + " answers for " + names.Count + " names, so it is not measured");
+                    continue;
+                }
+                defined[platform] = Enumerable.Range(0, names.Count).Where(i => all[i] == '1').Select(i => names[i]).ToList();
+            }
+            // The values, for the names any platform defines.
+            List<string> valued = defined.Values.SelectMany(n => n).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList();
+            var values = defined.Keys.ToDictionary(p => p, p => new string[valued.Count]);
+            var valueAnswer = new Regex(@"\bsls_v(\d+)_(\w*)");
+            pending = Enumerable.Range(0, valued.Count).ToList();
+            while (pending.Count > 0)
+            {
+                var source = new StringBuilder("#pragma kernel sls_main\nRWStructuredBuffer<int> sls_out;\n#define SLS_CAT(a, b) a##b\n#define SLS_X(a, b) SLS_CAT(a, b)\n");
+                source.Append("[numthreads(1, 1, 1)]\nvoid sls_main()\n{\n");
+                foreach (int i in pending)
+                    source.Append("    sls_out[").Append(i).Append("] = SLS_X(sls_v").Append(i).Append("_, ").Append(valued[i]).Append(");\n");
+                source.Append("}\n");
+                var messages = CompileCompute(source.ToString(), problems);
+                if (messages == null)
+                    return result;
+                bool answered = false;
+                foreach (ShaderMessage message in messages)
+                {
+                    Match match = valueAnswer.Match(message.message ?? "");
+                    if (!match.Success || !values.TryGetValue(message.platform.ToString(), out string[] platformValues))
+                        continue;
+                    int i = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+                    if (i < valued.Count && platformValues[i] == null)
+                    {
+                        platformValues[i] = match.Groups[2].Value;
+                        answered = true;
+                    }
+                }
+                pending = Enumerable.Range(0, valued.Count).Where(i => defined.Any(d => d.Value.Contains(valued[i]) && values[d.Key][i] == null)).ToList();
+                if (!answered && pending.Count > 0)
+                {
+                    problems.Add("compute: no value could be read for " + string.Join(", ", pending.Select(i => valued[i])) + ", so compute shaders are not measured");
+                    return result;
+                }
+            }
+            Enum.TryParse(EditorUserBuildSettings.activeBuildTarget.ToString(), out BuildTarget active);
+            foreach (var platformDefined in defined)
+            {
+                string compiler = platformDefined.Key;
+                List<string> platformNames = platformDefined.Value;
+                var defines = new SortedDictionary<string, string>(StringComparer.Ordinal);
+                foreach (string name in platformNames.Where(n => !settingNames.Contains(n)))
+                    defines[name] = values[compiler][valued.IndexOf(name)];
+                Platform[] matching = Platforms.Where(p => p.Compilers.Contains(compiler) && p.BuildTarget == active.ToString()).ToArray();
+                if (matching.Length == 0)
+                    problems.Add("compute: " + compiler + " for " + active + " is no platform of shaderlab-ls's, so it is left out");
+                foreach (Platform platform in matching)
+                    result.Add((platform.Name, defines));
+            }
+            if (result.Count == 0 && problems.All(p => !p.StartsWith("compute", StringComparison.Ordinal)))
+                problems.Add("compute: no platform compiled the probe kernel");
+            return result;
+        }
+        // The errors and warnings of a compute shader with `source`; null, with a problem, when it doesn't import.
+        static ShaderMessage[] CompileCompute(string source, List<string> problems)
+        {
+            string path = ProbeFolder + "/Probe.compute";
+            File.WriteAllText(path, source);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            ComputeShader compute = AssetDatabase.LoadAssetAtPath<ComputeShader>(path);
+            if (compute == null)
+            {
+                problems.Add("compute: the probe kernel did not import, so compute shaders are not measured");
+                return null;
+            }
+            return ShaderUtil.GetComputeShaderMessages(compute);
+        }
+        // Preprocesses each test shader in `folder` (shaderlab-ls's tests/unity) for the platforms and keywords its
+        // "// capture: <platform> [KEYWORD ...]" lines name, every pass and stage, and writes Unity's output to
+        // captured/<major>.<minor>/<shader>.json in that folder, for the tests to compare with. Returns that folder.
+        static string Capture(string folder)
+        {
+            string output = Path.Combine(folder, "captured", VersionKey());
+            Directory.CreateDirectory(output);
+            Directory.CreateDirectory(ProbeFolder);
+            var problems = new List<string>();
+            var spec = new Regex(@"^\s*//\s*capture:\s*(\S+)((?:\s+\w+)*)\s*$");
+            try
+            {
+                foreach (string file in Directory.GetFiles(folder, "*.shader").OrderBy(f => f, StringComparer.Ordinal))
+                {
+                    string name = Path.GetFileNameWithoutExtension(file);
+                    string text = File.ReadAllText(file);
+                    var captures = new List<(string Platform, string[] Keywords)>();
+                    foreach (string line in text.Split('\n'))
+                    {
+                        Match match = spec.Match(line.TrimEnd('\r'));
+                        if (match.Success)
+                            captures.Add((match.Groups[1].Value, match.Groups[2].Value.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)));
+                    }
+                    string path = ProbeFolder + "/" + name + ".shader";
+                    File.WriteAllText(path, text);
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                    Shader shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
+                    if (shader == null)
+                    {
+                        problems.Add(name + ": did not import");
+                        continue;
+                    }
+                    ShaderData data = ShaderUtil.GetShaderData(shader);
+                    var json = new StringBuilder("{\n  \"unity\": ").Append(Quote(Application.unityVersion)).Append(",\n  \"captures\": [");
+                    bool first = true;
+                    foreach (var (platformName, keywords) in captures)
+                    {
+                        Platform platform = Platforms.FirstOrDefault(p => p.Name == platformName);
+                        ShaderCompilerPlatform compiler = default;
+                        if (platform.Name == null || !platform.Compilers.Any(c => Enum.TryParse(c, out compiler)) || !Enum.TryParse(platform.BuildTarget, out BuildTarget buildTarget))
+                        {
+                            problems.Add(name + ": no platform " + platformName + " in this editor");
+                            continue;
+                        }
+                        for (int s = 0; s < data.SubshaderCount; ++s)
+                        {
+                            ShaderData.Subshader subshader = data.GetSubshader(s);
+                            for (int p = 0; p < subshader.PassCount; ++p)
+                            {
+                                foreach (var (stageName, type) in Stages)
+                                {
+                                    ShaderData.PreprocessedVariant variant = subshader.GetPass(p).PreprocessVariant(type, keywords, compiler, buildTarget, true);
+                                    if (!variant.Success)
+                                    {
+                                        problems.Add(name + ", " + platformName + ", pass " + p + ", " + stageName + ": " + string.Join("; ", variant.Messages.Select(m => m.message)));
+                                        continue;
+                                    }
+                                    if (string.IsNullOrWhiteSpace(variant.PreprocessedCode))
+                                        continue;
+                                    json.Append(first ? "\n" : ",\n").Append("    {\"platform\": ").Append(Quote(platformName))
+                                        .Append(", \"keywords\": [").Append(string.Join(", ", keywords.Select(Quote))).Append("]")
+                                        .Append(", \"subshader\": ").Append(s).Append(", \"pass\": ").Append(p)
+                                        .Append(", \"stage\": ").Append(Quote(stageName)).Append(", \"code\": ").Append(Quote(variant.PreprocessedCode)).Append('}');
+                                    first = false;
+                                }
+                            }
+                        }
+                    }
+                    json.Append("\n  ]\n}\n");
+                    File.WriteAllText(Path.Combine(output, name + ".json"), json.ToString());
+                }
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(ProbeFolder);
+            }
+            foreach (string problem in problems)
+                Debug.LogWarning("shaderlab-ls: " + problem);
+            Debug.Log("shaderlab-ls: wrote " + output);
+            return output;
+        }
+        static string Write(Entry entry)
+        {
+            var text = new StringBuilder("{\n");
+            text.Append("      \"compiler\": ").Append(Quote(entry.Compiler)).Append(",\n");
+            text.Append("      \"buildTarget\": ").Append(Quote(entry.BuildTarget)).Append(",\n");
+            text.Append("      \"base\": ").Append(Object(entry.Base)).Append(",\n");
+            text.Append("      \"targets\": {");
             for (int t = 0; t < Targets.Length; ++t)
-                entry.Append(t == 0 ? "\n" : ",\n").Append("        ").Append(Quote(Targets[t])).Append(": ").Append(Object(targets[t]));
-            entry.Append("\n      },\n      \"stages\": {");
-            for (int i = 0; i < stagesMeasured.Length; ++i)
-                entry.Append(i == 0 ? "\n" : ",\n").Append("        ").Append(Quote(Stages[stagesMeasured[i]].Name)).Append(": ").Append(Object(stages[stagesMeasured[i]]));
-            entry.Append("\n      },\n      \"settings\": ").Append(Object(settings)).Append("\n    }");
-            return entry.ToString();
+                text.Append(t == 0 ? "\n" : ",\n").Append("        ").Append(Quote(Targets[t])).Append(": ").Append(Object(entry.Targets[t]));
+            text.Append("\n      },\n      \"stages\": {");
+            for (int i = 0; i < entry.Stages.Count; ++i)
+                text.Append(i == 0 ? "\n" : ",\n").Append("        ").Append(Quote(entry.Stages[i].Name)).Append(": ").Append(Object(entry.Stages[i].Defines));
+            text.Append("\n      },\n");
+            text.Append("      \"pragmaTargets\": ").Append(Object(entry.PragmaTargets)).Append(",\n");
+            text.Append("      \"keywordTargets\": ").Append(Object(entry.KeywordTargets)).Append(",\n");
+            if (entry.Compute != null)
+                text.Append("      \"compute\": ").Append(Object(entry.Compute)).Append(",\n");
+            text.Append("      \"settings\": ").Append(Object(entry.Settings)).Append("\n    }");
+            return text.ToString();
         }
         static SortedDictionary<string, string> Intersect(List<SortedDictionary<string, string>> sets)
         {
@@ -341,6 +793,22 @@ namespace ShaderlabLs
                     result[define.Key] = define.Value;
             }
             return result;
+        }
+        static SortedDictionary<string, string> Union(params SortedDictionary<string, string>[] sets)
+        {
+            var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var set in sets)
+            {
+                foreach (var define in set)
+                    result[define.Key] = define.Value;
+            }
+            return result;
+        }
+        // What `measured` has that `expected` doesn't, and the other way round, for a warning.
+        static string Difference(SortedDictionary<string, string> measured, SortedDictionary<string, string> expected)
+        {
+            return "Measured only: " + string.Join(", ", Minus(measured, expected).Select(d => d.Key + "=" + d.Value)) +
+                ". Expected only: " + string.Join(", ", Minus(expected, measured).Select(d => d.Key + "=" + d.Value));
         }
         static string Object(SortedDictionary<string, string> defines)
         {

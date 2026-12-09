@@ -1765,9 +1765,14 @@ def main():
         d3d11 = {"SHADER_API_D3D11": "1", "SHADER_API_DESKTOP": "1"}
         if dx11:
             d3d11["SHADER_API_DX11"] = "1"
-        (tables / (version[:6] + ".json")).write_text(json.dumps({"unity": version, "probed": probed, "platforms": {
-            "d3d11": platform_entry(d3d11, {"SHADER_AVAILABLE_COMPUTE": "1"}),
-            "vulkan-android": platform_entry({"SHADER_API_VULKAN": "1", "SHADER_API_MOBILE": "1"}),
+        d3d11_entry = platform_entry(d3d11, {"SHADER_AVAILABLE_COMPUTE": "1"})
+        if dx11:
+            d3d11_entry.update({"pragmaTargets": {"geometry": "4.5"}, "keywordTargets": {"INSTANCING_ON": "4.5"},
+                                "compute": {"SHADER_API_D3D11": "1", "SHADER_STAGE_COMPUTE": "1", "SHADER_TARGET": "50"}})
+        shortcuts = {"multi_compile_fog": ["FOG_EXP", "FOG_LINEAR"], "multi_compile_instancing": ["INSTANCING_ON"]} if dx11 else {}
+        (tables / (version[:6] + ".json")).write_text(json.dumps({"unity": version, "probed": probed, "shortcuts": shortcuts, "platforms": {
+            "d3d11": d3d11_entry,
+            "vulkan-android": platform_entry({"SHADER_API_VULKAN": "1", "SHADER_API_MOBILE": "1", "UNITY_PLATFORM_ANDROID": "1"}),
             # What the probe once wrote for WebGPU in a project that doesn't use it.
             "webgpu-web": {"compiler": "-", "buildTarget": "-", "base": {}, "targets": {"2.5": {}}, "stages": {"vertex": {}}, "settings": {}},
         }}), encoding="utf-8")
@@ -1810,9 +1815,9 @@ def main():
     opened = []
 
     # Each check opens a document of its own, so that one closed before can't answer with its last diagnostics.
-    def measured_faded(name, text=measured_shader):
+    def measured_faded(name, text=measured_shader, extension=".shader"):
         opened.append(name)
-        uri = uri_for(measured_docs[name].with_name(f"M{len(opened)}.shader"))
+        uri = uri_for(measured_docs[name].with_name(f"M{len(opened)}{extension}"))
         server.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "shaderlab", "version": 1, "text": text}})
         return [x["range"]["start"]["line"] for x in server.diagnostics(uri, 1) if x.get("tags") == [1]]
 
@@ -1830,6 +1835,74 @@ def main():
         "ENDHLSL } } }",
     ]))
     check(faded == [3], "SHADER_TARGET is the table's, which Unity caps below the pragma's: " + str(faded))
+
+    def program(*lines):
+        return "\n".join(['Shader "R" { SubShader { Pass { HLSLPROGRAM', *lines, "ENDHLSL } } }"])
+    shortcut_shader = program(
+        "#pragma multi_compile_fog",
+        "#pragma multi_compile_particles",
+        "#ifdef FOG_LINEAR",
+        "float fogLinear;",
+        "#endif",
+        "#ifndef FOG_LINEAR",
+        "float noFogLinear;",
+        "#endif",
+        "#ifdef SOFTPARTICLES_ON",
+        "float softParticles;",
+        "#endif",
+    )
+    faded = measured_faded("exact", shortcut_shader)
+    check(faded == [], "a shortcut's measured keywords may be on or off, and so may any name with a shortcut not measured: " + str(faded))
+    server.notify("workspace/didChangeConfiguration", {"settings": {"keywords": ["FOG_LINEAR"]}})
+    faded = measured_faded("exact", shortcut_shader)
+    check(faded == [7], "and a shortcut's keyword the keywords setting enables is on: " + str(faded))
+    server.notify("workspace/didChangeConfiguration", {"settings": {"keywords": []}})
+    raised_shader = program(
+        "#pragma multi_compile _ INSTANCING_ON",
+        "#if SHADER_TARGET >= 45",
+        "float raised;",
+        "#endif",
+    )
+    faded = measured_faded("exact", raised_shader)
+    check(faded == [3], "a keyword that raises the target doesn't where the variant lacks it: " + str(faded))
+    server.notify("workspace/didChangeConfiguration", {"settings": {"keywords": ["INSTANCING_ON"]}})
+    faded = measured_faded("exact", raised_shader)
+    check(faded == [], "and does where the variant has it: " + str(faded))
+    server.notify("workspace/didChangeConfiguration", {"settings": {"keywords": []}})
+    faded = measured_faded("exact", raised_shader.replace("#pragma multi_compile _ INSTANCING_ON", "#pragma multi_compile_instancing"))
+    check(faded == [], "a raise the variant may or may not have leaves SHADER_TARGET unknown: " + str(faded))
+    faded = measured_faded("exact", raised_shader.replace("#pragma multi_compile _ INSTANCING_ON", "#pragma geometry geom"))
+    check(faded == [], "a geometry stage raises the target as measured: " + str(faded))
+    keyword_target_shader = program(
+        "#pragma multi_compile _ FOO",
+        "#pragma target 4.5 FOO",
+        "#if SHADER_TARGET >= 45",
+        "float raised;",
+        "#endif",
+    )
+    faded = measured_faded("exact", keyword_target_shader)
+    check(faded == [4], "#pragma target with keywords applies only to the variants with them: " + str(faded))
+    server.notify("workspace/didChangeConfiguration", {"settings": {"keywords": ["FOO"]}})
+    faded = measured_faded("exact", keyword_target_shader)
+    check(faded == [], "and does to those: " + str(faded))
+    server.notify("workspace/didChangeConfiguration", {"settings": {"keywords": []}})
+    compute_text = "\n".join([
+        "#pragma kernel Main",
+        "#if SHADER_TARGET >= 50",
+        "float fifty;",
+        "#endif",
+        "#ifdef SHADER_API_DX11",
+        "float dx11;",
+        "#endif",
+        "#ifndef SHADER_STAGE_COMPUTE",
+        "float notCompute;",
+        "#endif",
+        "[numthreads(1, 1, 1)] void Main() {}",
+    ])
+    faded = measured_faded("exact", compute_text, ".compute")
+    check(faded == [5, 8], "a compute shader gets the defines measured for compute shaders: " + str(faded))
+    faded = measured_faded("exact", program("#ifdef UNITY_PLATFORM_ANDROID", "float android;", "#endif"))
+    check(faded == [2], "a name Unity defines on another platform is not defined on this one: " + str(faded))
     faded = measured_faded("older")
     check(faded == [2, 5, 8], "the table of the project's own Unity version is used: " + str(faded))
     faded = measured_faded("unmeasured")
@@ -1839,6 +1912,8 @@ def main():
     server.notify("workspace/didChangeConfiguration", {"settings": {"platform": "vulkan-android", "defines": ["SHADER_API_DX11"]}})
     faded = measured_faded("exact")
     check(faded == [8, 17], "the platform setting picks another platform's defines, and the defines setting wins over them: " + str(faded))
+    faded = measured_faded("exact", compute_text, ".compute")
+    check(faded == [], "a compute shader on a platform with no compute measurement leaves the target's defines unknown: " + str(faded))
     server.notify("workspace/didChangeConfiguration", {"settings": {"platform": "metal-ios", "defines": []}})
     faded = measured_faded("exact")
     check(faded == [], "a platform no table has leaves Unity's names unknown: " + str(faded))
@@ -1868,6 +1943,60 @@ def main():
     server.notify("exit", None)
     server.proc.wait(timeout=10)
     measured_dir.cleanup()
+
+    print("unity captures")
+    # What Unity's preprocessor kept of each shader in tests/unity, captured by tools/unity-defines, against what the
+    # server, with the defines table bundled for that Unity version, leaves out. A marker that shaderlab-ls dims must be
+    # gone from Unity's output, and a sls_d_ marker gone from it must be dimmed. A sls_u_ marker hangs on what the
+    # server can't know (the project's settings, the stage, a shortcut's keywords), so it is only checked one way.
+    unity_dir = pathlib.Path(__file__).parent / "unity"
+    tables_dir = pathlib.Path(__file__).parent.parent / "src" / "unity" / "defines"
+    captured = sorted((unity_dir / "captured").glob("*/*.json"))
+    if not captured:
+        skip("Unity's preprocessor agrees with what is dimmed", "no output captured in tests/unity/captured")
+    marker = re.compile(r"\bsls_([du])_\w+")
+    for capture_file in captured:
+        data = json.loads(capture_file.read_text(encoding="utf-8"))
+        version = capture_file.parent.name
+        fixture = unity_dir / (capture_file.stem + ".shader")
+        if not (tables_dir / (version + ".json")).exists() or not fixture.exists():
+            skip(f"Unity {version} agrees on {capture_file.stem}", "no table or shader for it")
+            continue
+        fixture_lines = fixture.read_text(encoding="utf-8").splitlines()
+        groups = {}
+        for entry in data["captures"]:
+            groups.setdefault((entry["platform"], tuple(entry["keywords"])), []).append(entry["code"])
+        capture_dir = tempfile.TemporaryDirectory()
+        project = pathlib.Path(capture_dir.name).resolve()
+        (project / "Assets").mkdir()
+        (project / "ProjectSettings").mkdir()
+        (project / "ProjectSettings" / "ProjectVersion.txt").write_text(f"m_EditorVersion: {data['unity']}\n", encoding="utf-8")
+        server = Client(exe)
+        server.request("initialize", {"processId": None, "rootUri": uri_for(project), "capabilities": {},
+                                      "initializationOptions": {"diagnostics": {"compiler": "none"}, "indexCache": False}})
+        server.notify("initialized", {})
+        for n, ((platform, keywords), codes) in enumerate(sorted(groups.items())):
+            server.notify("workspace/didChangeConfiguration", {"settings": {"platform": platform, "keywords": list(keywords)}})
+            uri = uri_for(project / "Assets" / f"{fixture.stem}{n}.shader")
+            server.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "shaderlab", "version": 1,
+                                                                    "text": "\n".join(fixture_lines) + "\n"}})
+            dimmed = [(x["range"]["start"]["line"], x["range"]["end"]["line"]) for x in server.diagnostics(uri, 1)
+                      if x.get("tags") == [1] and x["message"].startswith("Not compiled")]
+            wrong = []
+            for line, text in enumerate(fixture_lines):
+                for found in marker.finditer(text):
+                    kept = any(re.search(r"\b" + found.group(0) + r"\b", code) for code in codes)
+                    faded = any(start <= line <= end for start, end in dimmed)
+                    if faded and kept:
+                        wrong.append(found.group(0) + " is dimmed but Unity compiles it")
+                    elif found.group(1) == "d" and not faded and not kept:
+                        wrong.append(found.group(0) + " is not dimmed but Unity leaves it out")
+            check(not wrong, f"Unity {data['unity']} agrees on {fixture.name} for {platform}" +
+                  (" with " + " ".join(keywords) if keywords else "") + ": " + "; ".join(wrong))
+        server.request("shutdown", None)
+        server.notify("exit", None)
+        server.proc.wait(timeout=10)
+        capture_dir.cleanup()
 
     print("malformed input")
     server = Client(exe)
