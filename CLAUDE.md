@@ -10,6 +10,7 @@ A C++20 language server for Unity ShaderLab and HLSL, plus a Neovim plugin that 
 | `tests/` | End-to-end, fuzz and plugin tests. See `tests/CLAUDE.md`. |
 | `lua/`, `lsp/`, `plugin/`, `ftplugin/` | The Neovim plugin. See `lua/CLAUDE.md`. |
 | `docs/` | User docs: install, usage (CLI and settings), Neovim. |
+| `tools/unity-defines/` | The Unity editor script that measures the macros Unity defines for each platform. See its `README.md`. |
 | `.github/workflows/` | `build.yml` (CI), `release.yml` and `tag.yml` (releases). |
 | `build.sh`, `build.cmd` | Configure and build only; the plugin runs them to build a checkout. |
 

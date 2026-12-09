@@ -8,6 +8,7 @@
 #include <map>
 #include <set>
 #include <shaderlab/reference.hpp>
+#include <unity/defines.hpp>
 #include <unity/project.hpp>
 namespace fs = std::filesystem;
 namespace sls {
@@ -166,12 +167,37 @@ namespace {
       for (const CompilerMessage &message : result.messages)
         map(message, result, 0, nullptr);
     }
+    // What every stage of a compile at `target` defines: the platform's defines as measured in Unity, or Direct3D 11's
+    // own two without a table that has the platform; then the target where the table has none, the Unity version and the
+    // `defines` setting, which win over the table.
     std::vector<ShaderDefine> baseDefines(int target) const {
-      std::vector<ShaderDefine> defines{{"SHADER_API_D3D11", "1"}, {"SHADER_API_DESKTOP", "1"}, {"SHADER_TARGET", std::to_string(target)}};
+      DefineMap defines;
+      if (auto unity = unityDefines(project_->editorVersion(), options_.platform, target, a_.kind == DocumentKind::Compute, stageSet_))
+        defines = unity->compile;
+      else if (options_.platform == "d3d11")
+        defines = {{"SHADER_API_D3D11", "1"}, {"SHADER_API_DESKTOP", "1"}};
+      // The table's SHADER_TARGET wins over the pragma's: Unity gives 35 for 4.0 and 45 for 5.0.
+      defines.try_emplace("SHADER_TARGET", std::to_string(target));
       if (project_->versionMacro() > 0)
-        defines.push_back({"UNITY_VERSION", std::to_string(project_->versionMacro())});
-      defines.insert(defines.end(), options_.defines.begin(), options_.defines.end());
-      return defines;
+        defines["UNITY_VERSION"] = std::to_string(project_->versionMacro());
+      for (const ShaderDefine &define : options_.defines)
+        defines[define.name] = define.value;
+      std::vector<ShaderDefine> result;
+      for (const auto &[name, value] : defines)
+        result.push_back({name, value});
+      return result;
+    }
+    // What a stage adds on the platform, as measured: SHADER_STAGE_VERTEX and the like.
+    std::vector<ShaderDefine> stagePart(const Stage &stage, int target) const {
+      DefineMap defines{{stage.define, "1"}};
+      if (auto unity = unityDefines(project_->editorVersion(), options_.platform, target)) {
+        if (auto part = unity->stages.find(stage.prefix); part != unity->stages.end())
+          defines.insert(part->second.begin(), part->second.end());
+      }
+      std::vector<ShaderDefine> result;
+      for (const auto &[name, value] : defines)
+        result.push_back({name, value});
+      return result;
     }
     Span anchorFor(size_t unit) const {
       if (a_.kind == DocumentKind::ShaderLab)
@@ -195,21 +221,34 @@ namespace {
       std::vector<Stage> stages;
       std::vector<ShaderDefine> keywordDefines;
       std::vector<std::string> dynamicKeywords;
+      std::vector<std::pair<int, std::vector<std::string>>> keywordTargets;
       auto has = [](const HlslPragma &pragma, std::initializer_list<std::string_view> names) {
         return std::any_of(pragma.args.begin(), pragma.args.end(), [&](const PragmaArg &arg) {
           return std::find(names.begin(), names.end(), arg.text) != names.end();
         });
       };
+      // The names a renderer list gives the platform; dx11 is d3d11's old name.
+      std::string renderer = rendererOf(options_.platform);
+      auto listsPlatform = [&](const HlslPragma &pragma) {
+        return renderer == "d3d11" ? has(pragma, {"d3d11", "dx11"}) : has(pragma, {renderer});
+      };
       for (const HlslPragma *pragma : pragmas) {
         const std::string &name = pragma->name;
-        if (name == "only_renderers" && !has(*pragma, {"d3d11", "dx11"}))
+        if (name == "only_renderers" && !listsPlatform(*pragma))
           return;
-        if (name == "exclude_renderers" && has(*pragma, {"d3d11", "dx11"}))
+        if (name == "exclude_renderers" && listsPlatform(*pragma))
           return;
         if (name == "surface")
           surface = true;
         if (name == "target" && !pragma->args.empty() && targetValue(pragma->args[0].text) > 0) {
-          target = targetValue(pragma->args[0].text);
+          if (pragma->args.size() == 1) {
+            target = targetValue(pragma->args[0].text);
+          } else {
+            // "#pragma target 4.5 KEYWORD ...": the target of the variants with any of the keywords.
+            keywordTargets.push_back({targetValue(pragma->args[0].text), {}});
+            for (size_t i = 1; i < pragma->args.size(); ++i)
+              keywordTargets.back().second.push_back(pragma->args[i].text);
+          }
         }
         // Features that only shader model 5 provides raise the compile target, as Unity does.
         if (name == "require" && has(*pragma, {"compute", "randomwrite", "uav", "tesshw", "tessellation", "msaatex", "cubearray", "interpolators32", "mrt8", "sparsetex", "setrtarrayindexfromanyshader", "inlineraytracing"})) {
@@ -239,9 +278,21 @@ namespace {
             stages.push_back({arg.text, "cs", "SHADER_STAGE_COMPUTE", arg.span});
           }
         }
-        if (ref::isKeywordPragma(name))
+        if (ref::isKeywordPragma(name) || ref::isShortcutKeywordPragma(name))
           selectKeywords(*pragma, keywordDefines, dynamicKeywords);
       }
+      // The variant's keywords may raise the target, and the program's stages change what it gives, as in Unity.
+      std::vector<std::string> enabled;
+      for (const ShaderDefine &define : keywordDefines)
+        enabled.push_back(define.name);
+      for (const auto &[value, keywords] : keywordTargets) {
+        if (std::ranges::any_of(keywords, [&](const std::string &k) { return std::ranges::find(enabled, k) != enabled.end(); }))
+          target = std::max(target, value);
+      }
+      bool geometry = std::ranges::any_of(stages, [](const Stage &stage) { return stage.prefix == "gs"; });
+      bool tessellation = std::ranges::any_of(stages, [](const Stage &stage) { return stage.prefix == "hs" || stage.prefix == "ds"; });
+      stageSet_ = stageSetOf(geometry, tessellation);
+      target = unityRaisedTarget(project_->editorVersion(), options_.platform, target, enabled);
       compiler_ = choose(useDxc && !neverDxc);
       if (!compiler_)
         return;
@@ -285,7 +336,10 @@ namespace {
         if (cancelled_())
           return;
         std::vector<ShaderDefine> stageDefines = defines;
-        stageDefines.push_back({stage.define, "1"});
+        for (const ShaderDefine &define : stagePart(stage, target)) {
+          if (std::none_of(defines.begin(), defines.end(), [&](const ShaderDefine &d) { return d.name == define.name; }))
+            stageDefines.push_back(define);
+        }
         bool sm5 = target >= 45 || requiresSm5 || stage.prefix == "hs" || stage.prefix == "ds" || stage.prefix == "cs";
         std::string profile = compiler_->profile(stage.prefix, rayQuery ? 65 : sm5 ? 50
                                                                                    : 40);
@@ -325,6 +379,8 @@ namespace {
         return;
       }
       for (const std::string &keyword : enabledKeywords(pragma, {options_.variant, options_.keywords}))
+        defines.push_back({keyword, "1"});
+      for (const std::string &keyword : chosenShortcutKeywords(pragma, {options_.variant, options_.keywords}))
         defines.push_back({keyword, "1"});
     }
     void add(Span span, Severity severity, std::string message, std::string code = {}, std::optional<RelatedLocation> related = std::nullopt) {
@@ -424,6 +480,7 @@ namespace {
     std::shared_ptr<const UnityProject> project_;
     std::string docName_;
     std::string docKey_;
+    std::string_view stageSet_; // the extra stages of the program being compiled, as stageSetOf names them
     IncludeOpener opener_;
     std::set<std::string> zeroParamMacros_;
     std::map<std::string, std::shared_ptr<const std::string>> rewritten_;

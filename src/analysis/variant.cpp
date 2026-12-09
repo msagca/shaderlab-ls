@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <analysis/variant.hpp>
 #include <shaderlab/reference.hpp>
+#include <unity/defines.hpp>
 namespace sls {
 bool isNoKeyword(std::string_view keyword) {
   return !keyword.empty() && keyword.find_first_not_of('_') == std::string_view::npos;
@@ -45,6 +46,16 @@ std::vector<std::string> enabledKeywords(const HlslPragma &pragma, const Variant
   bool loneFeature = pragma.name.rfind("shader_feature", 0) == 0 && pragma.args.size() == 1;
   if (!isNoKeyword(first) && !loneFeature)
     result.push_back(first);
+  return result;
+}
+std::vector<std::string> chosenShortcutKeywords(const HlslPragma &pragma, const VariantChoice &choice) {
+  std::vector<std::string> result;
+  if (!ref::isShortcutKeywordPragma(pragma.name))
+    return result;
+  for (const std::string &keyword : unityShortcutKeywords(pragma.name).value_or(std::vector<std::string>())) {
+    if (std::ranges::find(choice.document, keyword) != choice.document.end() || std::ranges::find(choice.global, keyword) != choice.global.end())
+      result.push_back(keyword);
+  }
   return result;
 }
 } // namespace sls
