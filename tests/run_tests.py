@@ -298,6 +298,26 @@ def main():
     hints = [x["range"]["start"]["line"] for x in client.diagnostics(include_uri, 1) if x.get("tags") == [1]]
     check(hints == [2, 8, 12], "an include file fades what is false for certain, not what its includer may define: " + str(hints))
 
+    unity_defines_uri = uri_for(FIXTURES / "unsaved_unity_defines.shader")
+    client.notify("textDocument/didOpen", {"textDocument": {"uri": unity_defines_uri, "languageId": "shaderlab", "version": 1, "text": "\n".join([
+        'Shader "U" { SubShader { Pass { HLSLPROGRAM',
+        "#ifdef SHADER_API_DX11",
+        "float dx11;",
+        "#endif",
+        "#if defined(SHADER_AVAILABLE_DERIVATIVES) && SHADER_REQUIRE_DERIVATIVES",
+        "float derivatives;",
+        "#endif",
+        "#ifndef SHADER_API_D3D11",
+        "float notD3D11;",
+        "#endif",
+        "#ifdef DEFINED_BY_NOBODY",
+        "float nobody;",
+        "#endif",
+        "ENDHLSL } } }",
+    ])}})
+    hints = [x["range"]["start"]["line"] for x in client.diagnostics(unity_defines_uri, 1) if x.get("tags") == [1]]
+    check(hints == [8, 11], "a program fades what Unity's platform and target defines may turn on only when it is sure: " + str(hints))
+
     variant_kernel = "\n".join([
         "#pragma kernel K",
         "#pragma multi_compile _ _FANCY",

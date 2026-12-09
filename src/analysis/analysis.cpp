@@ -223,12 +223,17 @@ namespace {
       state.defined[define.name] = defineValue(define.value);
     return state;
   }
-  // Names Unity or an include file of `a` may define, which a condition can't be sure of either way.
+  // Names Unity or an include file of `a` may define, which a condition can't be sure of either way. Unity defines
+  // more of the SHADER_API_, SHADER_AVAILABLE_ and SHADER_REQUIRE_ families than the few the state sets, depending on
+  // the platform and target (SHADER_API_DX11 and SHADER_AVAILABLE_DERIVATIVES for Direct3D 11), so a name of those
+  // families that the state doesn't set is not known either.
   std::function<bool(std::string_view)> definedElsewhere(const Analysis &a, const fs::path &editorOverride) {
     auto included = std::make_shared<std::optional<std::set<std::string, std::less<>>>>();
     return [&a, editorOverride, included](std::string_view name) {
-      if (name.starts_with("__") || name.starts_with("UNITY_") || name.starts_with("SHADER_STAGE_"))
-        return true;
+      for (std::string_view prefix : {"__", "UNITY_", "SHADER_STAGE_", "SHADER_API_", "SHADER_AVAILABLE_", "SHADER_REQUIRE_"}) {
+        if (name.starts_with(prefix))
+          return true;
+      }
       if (!*included) {
         included->emplace();
         std::vector<size_t> code;
