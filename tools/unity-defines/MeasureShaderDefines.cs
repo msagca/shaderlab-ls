@@ -209,8 +209,10 @@ namespace ShaderlabLs
                 return null;
             }
             // Null where the stage gave no code. Vulkan, OpenGL Core and OpenGL ES give none for the fragment stage alone
-            // and report success, and WebGPU gives none at all unless the project uses it.
+            // and report success. WebGPU, unless the project uses it, gives code for the vertex stage that holds none of
+            // the probe's lines, which would read as nothing defined, so code without them counts as none.
             var measured = new SortedDictionary<string, string>[Targets.Length, Stages.Length];
+            string foreign = null;
             for (int t = 0; t < Targets.Length; ++t)
             {
                 ShaderData.Pass pass = subshader.GetPass(t);
@@ -228,6 +230,11 @@ namespace ShaderlabLs
                     var defines = new SortedDictionary<string, string>(StringComparer.Ordinal);
                     foreach (Match match in Defined.Matches(variant.PreprocessedCode))
                         defines[match.Groups[1].Value] = Regex.Replace(match.Groups[2].Value, @"\s+", " ").Trim();
+                    if (defines.Count == 0)
+                    {
+                        foreign = foreign ?? variant.PreprocessedCode.Trim();
+                        continue;
+                    }
                     measured[t, s] = defines;
                 }
             }
@@ -239,6 +246,8 @@ namespace ShaderlabLs
                 if (!stagesMeasured.Contains(s))
                     problems.Add(platform.Name + ": the " + Stages[s].Name + " stage gave no code" + (Enumerable.Range(0, Targets.Length).Any(t => measured[t, s] != null) ? " for some targets" : "") + ", so it is not measured");
             }
+            if (foreign != null)
+                problems.Add(platform.Name + ": some code held none of the probe's lines, so it is not measured; it begins: " + foreign.Substring(0, Math.Min(foreign.Length, 200)));
             if (stagesMeasured.Length == 0)
             {
                 problems.Add(platform.Name + ": no stage gave code; is " + compiler + " among the project's graphics APIs for " + buildTarget + "?");

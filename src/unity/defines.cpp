@@ -84,7 +84,12 @@ namespace {
       }
       for (const auto &[stage, defines] : stages.items())
         platform.stages[stage] = defineMap(defines);
-      table.platforms[name] = std::move(platform);
+      // Every platform Unity compiles for defines SHADER_TARGET, so an entry without it is a failed measurement, such
+      // as WebGPU in a project that doesn't use it. Kept, it would leave every probed name undefined.
+      bool measured = platform.base.contains("SHADER_TARGET") ||
+                      std::ranges::any_of(platform.targets, [](const auto &part) { return part.second.contains("SHADER_TARGET"); });
+      if (measured)
+        table.platforms[name] = std::move(platform);
     }
     return table;
   }

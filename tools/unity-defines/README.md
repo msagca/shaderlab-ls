@@ -10,7 +10,7 @@ the server nor CI ever runs Unity.
 
 1. Open a Unity project with the editor version to measure. A new project is fine; add the render pipeline packages
    (URP, HDRP) so their `#if` names are measured too. Build support modules aren't needed: 6000.6 measured Android, iOS,
-   Linux and macOS without them. WebGPU gives no code unless the project uses it, and is then left out.
+   Linux and macOS without them. WebGPU gives no usable code unless the project uses it, and is then left out.
 2. Copy `MeasureShaderDefines.cs` into an `Editor` folder of the project, such as `Assets/Editor/`.
 3. Run **Tools > shaderlab-ls > Measure Shader Defines**. It writes `<major>.<minor>.json` (for example
    `6000.0.json`) to the project folder and shows it. In batch mode:

@@ -1768,6 +1768,8 @@ def main():
         (tables / (version[:6] + ".json")).write_text(json.dumps({"unity": version, "probed": probed, "platforms": {
             "d3d11": platform_entry(d3d11, {"SHADER_AVAILABLE_COMPUTE": "1"}),
             "vulkan-android": platform_entry({"SHADER_API_VULKAN": "1", "SHADER_API_MOBILE": "1"}),
+            # What the probe once wrote for WebGPU in a project that doesn't use it.
+            "webgpu-web": {"compiler": "-", "buildTarget": "-", "base": {}, "targets": {"2.5": {}}, "stages": {"vertex": {}}, "settings": {}},
         }}), encoding="utf-8")
     measured_shader = "\n".join([
         'Shader "M" { SubShader { Pass { HLSLPROGRAM',
@@ -1840,6 +1842,9 @@ def main():
     server.notify("workspace/didChangeConfiguration", {"settings": {"platform": "metal-ios", "defines": []}})
     faded = measured_faded("exact")
     check(faded == [], "a platform no table has leaves Unity's names unknown: " + str(faded))
+    server.notify("workspace/didChangeConfiguration", {"settings": {"platform": "webgpu-web"}})
+    faded = measured_faded("exact")
+    check(faded == [], "and so does a platform whose measurement found nothing, not even SHADER_TARGET: " + str(faded))
     if compiler:
         server.notify("workspace/didChangeConfiguration", {"settings": {"platform": "d3d11", "diagnostics": {"compiler": "auto"}}})
         compiled_uri = uri_for(measured_docs["exact"].with_name("Compiled.shader"))
