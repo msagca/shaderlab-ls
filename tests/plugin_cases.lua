@@ -373,18 +373,15 @@ cases.glsl_mask = function()
 end
 
 -- :checkhealth against a checkout whose executable is current: every section is reported, and none of it throws.
--- The report is logged line by line for the runner to read.
+-- The report is logged line by line for the runner to read, once it is complete: Neovim 0.13 runs the checks after
+-- :checkhealth returns, and sets the buffer's filetype when they are done, as 0.12 does.
 cases.health = function()
   vim.lsp.enable 'shaderlab_ls'
   vim.cmd 'checkhealth shaderlab-ls'
-  -- Neovim 0.13 runs the checks after the command returns, into the buffer it opened, and sets the buffer's filetype
-  -- once they are done; 0.12 has done them all by then.
   local report = vim.api.nvim_get_current_buf()
-  until_(function()
-    if vim.bo[report].filetype ~= 'checkhealth' then return false end
-    for _, line in ipairs(vim.api.nvim_buf_get_lines(report, 0, -1, false)) do log('health ' .. line) end
-    return true
-  end)
+  vim.wait(20000, function() return vim.bo[report].filetype == 'checkhealth' end)
+  for _, line in ipairs(vim.api.nvim_buf_get_lines(report, 0, -1, false)) do log('health ' .. line) end
+  finish()
 end
 
 -- Semantic tokens for the languages no tree-sitter parser is installed for, and none for the others. Which parsers
