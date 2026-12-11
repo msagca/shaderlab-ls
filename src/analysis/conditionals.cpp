@@ -4,6 +4,7 @@
 #include <common/util.hpp>
 #include <cstdlib>
 #include <hlsl/lexer.hpp>
+#include <utility>
 namespace sls {
 namespace {
   using Value = std::optional<long long>; // nullopt: not known
@@ -26,7 +27,7 @@ namespace {
       return {Tri::Yes, it->second};
     if (state.undefined.contains(name))
       return {Tri::No, 0};
-    if (!state.closed || (state.elsewhere && state.elsewhere(name)))
+    if (!state.closed || state.open || (state.elsewhere && state.elsewhere(name)))
       return {Tri::Maybe, std::nullopt};
     return {Tri::No, 0};
   }
@@ -46,8 +47,14 @@ namespace {
   class Expression {
   public:
     Expression(std::string_view text, const MacroState &state)
-      : text_(text), state_(state) {
+      : text_(text), state_(state), expander_([&state](std::string_view name) -> const hlsl::Macro * {
+          auto it = state.macros.find(name);
+          return it == state.macros.end() ? nullptr : it->second.get();
+        },
+                                      true) {
       tokenize();
+      if (!state.macros.empty())
+        expandMacros();
     }
     Value evaluate() {
       Value value = conditional();
@@ -75,6 +82,29 @@ namespace {
           tokens_.push_back(text_.substr(i, length));
           i += length;
         }
+      }
+    }
+    // The tokens with the macros `state` knows expanded. A macro's body is read one character of punctuation at a
+    // time, so the two of an operator such as && are joined again where they are next to each other.
+    void expandMacros() {
+      std::vector<hlsl::ExpandedToken> tokens;
+      for (std::string_view token : tokens_) {
+        auto kind = isIdentStart(token[0])                               ? hlsl::ExpandedToken::Ident
+                    : std::isdigit(static_cast<unsigned char>(token[0])) ? hlsl::ExpandedToken::Number
+                                                                         : hlsl::ExpandedToken::Punct;
+        tokens.push_back({kind, token, {}, false});
+      }
+      static const std::string_view kTwo[] = {"&&", "||", "==", "!=", "<=", ">=", "<<", ">>"};
+      tokens_.clear();
+      for (const hlsl::ExpandedToken &token : expander_.expand(tokens)) {
+        if (!tokens_.empty() && tokens_.back().size() == 1 && token.text.size() == 1 && tokens_.back().data() + 1 == token.text.data()) {
+          std::string_view pair(tokens_.back().data(), 2);
+          if (std::find(std::begin(kTwo), std::end(kTwo), pair) != std::end(kTwo)) {
+            tokens_.back() = pair;
+            continue;
+          }
+        }
+        tokens_.push_back(token.text);
       }
     }
     std::string_view peek() const {
@@ -250,6 +280,7 @@ namespace {
     }
     std::string_view text_;
     const MacroState &state_;
+    hlsl::MacroExpander expander_; // holds the text of the tokens it expands to
     std::vector<std::string_view> tokens_;
     size_t at_ = 0;
     bool failed_ = false;
@@ -384,83 +415,186 @@ namespace {
 std::optional<long long> evaluateExpression(std::string_view expression, const MacroState &state) {
   return Expression(expression, state).evaluate();
 }
-std::vector<Span> inactiveRegions(std::string_view text, Span range, MacroState &state) {
-  std::vector<Span> regions;
-  std::vector<Frame> frames;
-  auto live = [&] { return frames.empty() || frames.back().live; };
-  auto certain = [&] { return frames.empty() || frames.back().certain; };
-  size_t inactiveSince = 0;
-  auto lineStart = [&](size_t offset) {
-    while (offset > range.begin && text[offset - 1] != '\n')
-      --offset;
-    return offset;
-  };
-  auto nextLine = [&](size_t offset) {
-    size_t newline = text.find('\n', offset);
-    return newline == std::string_view::npos || newline >= range.end ? range.end : newline + 1;
-  };
+std::vector<Directive> directivesOf(std::string_view text, Span range) {
+  std::vector<Directive> directives;
   for (const HlslToken &token : lexHlsl(text, range)) {
     if (token.kind != HlslTok::Directive)
       continue;
     auto [name, rest] = splitDirective(text, token);
-    bool wasLive = live();
-    if (name == "if" || name == "ifdef" || name == "ifndef") {
-      Tri condition = Tri::Maybe;
-      if (wasLive) {
-        if (name == "if") {
-          condition = truth(Expression(rest, state).evaluate());
-        } else {
-          size_t end = 0;
-          while (end < rest.size() && isIdentChar(rest[end]))
-            ++end;
-          condition = lookup(state, std::string_view(rest).substr(0, end)).defined;
-          if (name == "ifndef" && condition != Tri::Maybe)
-            condition = condition == Tri::Yes ? Tri::No : Tri::Yes;
-        }
-      }
-      frames.push_back({wasLive, certain(), condition, wasLive && condition != Tri::No, certain() && condition == Tri::Yes});
-    } else if ((name == "elif" || name == "else") && !frames.empty()) {
-      Frame &frame = frames.back();
-      Tri condition = Tri::Yes;
-      if (name == "elif" && frame.parentLive && frame.taken != Tri::Yes)
-        condition = truth(Expression(rest, state).evaluate());
-      frame.live = frame.parentLive && frame.taken != Tri::Yes && condition != Tri::No;
-      frame.certain = frame.parentCertain && frame.taken == Tri::No && condition == Tri::Yes;
-      if (frame.taken != Tri::Yes)
-        frame.taken = condition == Tri::Yes ? Tri::Yes : (frame.taken == Tri::No && condition == Tri::No ? Tri::No : Tri::Maybe);
-    } else if (name == "endif" && !frames.empty()) {
-      frames.pop_back();
-    } else if ((name == "define" || name == "undef") && wasLive) {
-      size_t end = 0;
-      while (end < rest.size() && isIdentChar(rest[end]))
-        ++end;
-      std::string macro = rest.substr(0, end);
-      if (!macro.empty()) {
-        state.defined.erase(macro);
-        state.undefined.erase(macro);
-        state.unknown.erase(macro);
-        if (!certain()) {
-          state.unknown.insert(macro); // in code that may not be compiled
-        } else if (name == "undef") {
-          state.undefined.insert(macro);
-        } else {
-          bool functionLike = end < rest.size() && rest[end] == '(';
-          state.defined[macro] = functionLike ? std::nullopt : number(trim(std::string_view(rest).substr(end)));
-        }
+    Directive directive{std::string(name), std::move(rest), token.span, nullptr, std::nullopt};
+    if (directive.name == "define") {
+      if (auto macro = hlsl::parseDefine(directive.rest)) {
+        if (!macro->functionLike)
+          directive.value = number(trim(macro->body));
+        directive.macro = std::make_shared<const hlsl::Macro>(std::move(*macro));
       }
     }
-    bool nowLive = live();
-    if (wasLive && !nowLive)
-      inactiveSince = nextLine(token.span.end);
-    if (!wasLive && nowLive) {
-      size_t end = lineStart(token.span.begin);
-      if (end > inactiveSince)
-        regions.push_back({inactiveSince, end});
-    }
+    directives.push_back(std::move(directive));
   }
-  if (!live() && range.end > inactiveSince)
-    regions.push_back({inactiveSince, range.end});
+  return directives;
+}
+std::string includeGuard(const std::vector<Directive> &directives) {
+  if (directives.size() < 3 || directives[1].name != "define")
+    return {};
+  const Directive &opener = directives[0];
+  std::string name;
+  if (opener.name == "ifndef") {
+    name = leadingName(opener.rest);
+  } else if (opener.name == "if") {
+    std::string condition = withoutSpaces(opener.rest);
+    if (condition.starts_with("!defined(") && condition.ends_with(")"))
+      name = condition.substr(9, condition.size() - 10);
+    else if (condition.starts_with("!defined"))
+      name = condition.substr(8);
+    if (name != leadingName(name))
+      name.clear();
+  }
+  if (name.empty() || leadingName(directives[1].rest) != name)
+    return {};
+  // The #endif of the opener must be the last directive, so that the guard holds all of the code.
+  int depth = 0;
+  for (size_t i = 0; i < directives.size(); ++i) {
+    const std::string &directive = directives[i].name;
+    if (directive == "if" || directive == "ifdef" || directive == "ifndef")
+      ++depth;
+    else if (directive == "endif" && --depth == 0)
+      return i + 1 == directives.size() ? name : std::string();
+  }
+  return {};
+}
+namespace {
+  // The file an #include names: "File.hlsl" or <File.hlsl>. Empty for one that names it with a macro.
+  std::string_view includedName(std::string_view rest) {
+    if (rest.size() < 2 || (rest[0] != '"' && rest[0] != '<'))
+      return {};
+    size_t close = rest.find(rest[0] == '"' ? '"' : '>', 1);
+    return close == std::string_view::npos ? std::string_view() : rest.substr(1, close - 1);
+  }
+  constexpr int kMaxIncludeDepth = 40;
+  void readInclude(std::string_view name, bool certain, MacroState &state, int depth);
+  // Walks `directives` with `state`, as `inactiveRegions` does. `certainBase`: whether the code is compiled for
+  // certain, as that of an #include in a branch that may not be taken is not. `regions`, when given, gets the code
+  // left out of text[range].
+  void walk(const std::vector<Directive> &directives, bool certainBase, MacroState &state, int depth, std::string_view text, Span range, std::vector<Span> *regions) {
+    std::vector<Frame> frames;
+    auto live = [&] { return frames.empty() || frames.back().live; };
+    auto certain = [&] { return frames.empty() ? certainBase : frames.back().certain; };
+    size_t inactiveSince = 0;
+    auto lineStart = [&](size_t offset) {
+      while (offset > range.begin && text[offset - 1] != '\n')
+        --offset;
+      return offset;
+    };
+    auto nextLine = [&](size_t offset) {
+      size_t newline = text.find('\n', offset);
+      return newline == std::string_view::npos || newline >= range.end ? range.end : newline + 1;
+    };
+    for (const Directive &directive : directives) {
+      const std::string &name = directive.name;
+      const std::string &rest = directive.rest;
+      bool wasLive = live();
+      if (name == "if" || name == "ifdef" || name == "ifndef") {
+        Tri condition = Tri::Maybe;
+        if (wasLive) {
+          if (name == "if") {
+            condition = truth(Expression(rest, state).evaluate());
+          } else {
+            size_t end = 0;
+            while (end < rest.size() && isIdentChar(rest[end]))
+              ++end;
+            condition = lookup(state, std::string_view(rest).substr(0, end)).defined;
+            if (name == "ifndef" && condition != Tri::Maybe)
+              condition = condition == Tri::Yes ? Tri::No : Tri::Yes;
+          }
+        }
+        frames.push_back({wasLive, certain(), condition, wasLive && condition != Tri::No, certain() && condition == Tri::Yes});
+      } else if ((name == "elif" || name == "else") && !frames.empty()) {
+        Frame &frame = frames.back();
+        Tri condition = Tri::Yes;
+        if (name == "elif" && frame.parentLive && frame.taken != Tri::Yes)
+          condition = truth(Expression(rest, state).evaluate());
+        frame.live = frame.parentLive && frame.taken != Tri::Yes && condition != Tri::No;
+        frame.certain = frame.parentCertain && frame.taken == Tri::No && condition == Tri::Yes;
+        if (frame.taken != Tri::Yes)
+          frame.taken = condition == Tri::Yes ? Tri::Yes : (frame.taken == Tri::No && condition == Tri::No ? Tri::No : Tri::Maybe);
+      } else if (name == "endif" && !frames.empty()) {
+        frames.pop_back();
+      } else if ((name == "define" || name == "undef") && wasLive) {
+        size_t end = 0;
+        while (end < rest.size() && isIdentChar(rest[end]))
+          ++end;
+        std::string macro = rest.substr(0, end);
+        if (!macro.empty()) {
+          state.defined.erase(macro);
+          state.undefined.erase(macro);
+          state.unknown.erase(macro);
+          state.macros.erase(macro);
+          if (!certain()) {
+            state.unknown.insert(macro); // in code that may not be compiled
+          } else if (name == "undef") {
+            state.undefined.insert(macro);
+          } else {
+            state.defined[macro] = directive.value;
+            if (directive.macro)
+              state.macros[directive.macro->name] = directive.macro;
+          }
+        }
+      } else if ((name == "include" || name == "include_with_pragmas") && wasLive && state.include) {
+        readInclude(includedName(rest), certain(), state, depth + 1);
+      }
+      if (!regions)
+        continue;
+      bool nowLive = live();
+      if (wasLive && !nowLive)
+        inactiveSince = nextLine(directive.span.end);
+      if (!wasLive && nowLive) {
+        size_t end = lineStart(directive.span.begin);
+        if (end > inactiveSince)
+          regions->push_back({inactiveSince, end});
+      }
+    }
+    if (regions && !live() && range.end > inactiveSince)
+      regions->push_back({inactiveSince, range.end});
+  }
+  // Reads the file an #include names into `state`. What it defines in code that may not be compiled, or all of it
+  // when the #include itself may not be, is not known; a file not found may define anything.
+  void readInclude(std::string_view name, bool certain, MacroState &state, int depth) {
+    if (name.empty() || depth > kMaxIncludeDepth || state.includeBudget == 0) {
+      state.open = true;
+      return;
+    }
+    --state.includeBudget;
+    auto code = state.include(name, state.file);
+    if (!code) {
+      state.open = true;
+      return;
+    }
+    std::string key = pathKey(code->path);
+    if (state.once.contains(key))
+      return;
+    if (code->once && certain)
+      state.once.insert(std::move(key));
+    // A file whose include guard is defined for certain has nothing for the walk, as its guard holds all of it: URP
+    // includes the same files many times over.
+    if (!code->guard.empty() && lookup(state, code->guard).defined == Tri::Yes)
+      return;
+    // A file's include guard is not defined before it is first read, or the file would never be compiled, even where
+    // its name is one Unity might define, as Core's UNITY_COMMON_INCLUDED is.
+    if (!code->guard.empty() && !state.unknown.contains(code->guard) && lookup(state, code->guard).defined == Tri::Maybe)
+      state.undefined.insert(code->guard);
+    std::filesystem::path includer = std::exchange(state.file, code->path);
+    walk(code->directives, certain, state, depth, {}, {}, nullptr);
+    state.file = std::move(includer);
+  }
+} // namespace
+std::vector<Span> inactiveRegions(std::string_view text, Span range, MacroState &state) {
+  std::vector<Span> regions;
+  walk(directivesOf(text, range), true, state, 0, text, range, &regions);
   return regions;
+}
+void includeFile(std::string_view name, MacroState &state) {
+  if (state.include)
+    readInclude(name, true, state, 1);
 }
 std::vector<Guard> guardsAt(std::string_view text, Span range, size_t offset) {
   struct Block {

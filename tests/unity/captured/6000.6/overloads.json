@@ -1,0 +1,277 @@
+{
+  "unity": "6000.6.8f1",
+  "captures": [
+  ],
+  "compiles": [
+    {"platform": "d3d11", "keywords": [], "line": 52, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 53, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec1' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 52, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 53, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec1' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 53, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 54, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 53, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 54, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 54, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 55, "severity": "Error", "message": "'vec': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 54, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 55, "severity": "Error", "message": "'vec': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 55, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 56, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec1' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 55, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 56, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec1' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 56, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 57, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 56, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 57, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 57, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 58, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec4' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 57, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 58, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec4' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 58, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 59, "severity": "Error", "message": "'vec': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 58, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 59, "severity": "Error", "message": "'vec': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 59, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 60, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec1' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 59, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 60, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec1' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 60, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 61, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 60, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 61, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 61, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 62, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 61, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 62, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 62, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 63, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 62, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 63, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 63, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 64, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec4' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 63, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 64, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsVec4' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 67, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 68, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 67, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 68, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 68, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 69, "severity": "Error", "message": "'num': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 68, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 69, "severity": "Error", "message": "'num': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 69, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 70, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsFloat' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 69, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 70, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsFloat' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 70, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 71, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsHalf' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 70, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 71, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsHalf' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 71, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 72, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsDouble' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 71, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 72, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsDouble' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 72, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 73, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 72, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 73, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 73, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 74, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 73, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 74, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 74, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 75, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 74, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 75, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 75, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 76, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsFloat' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 75, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 76, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsFloat' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 76, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 77, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsHalf' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 76, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 77, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsHalf' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 77, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 78, "severity": "Error", "message": "'num': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 77, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 78, "severity": "Error", "message": "'num': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 81, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 82, "severity": "Error", "message": "'iu': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 81, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 82, "severity": "Error", "message": "'iu': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 82, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 83, "severity": "Error", "message": "'iu': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 82, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 83, "severity": "Error", "message": "'iu': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 83, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 84, "severity": "Error", "message": "'iu': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 83, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 84, "severity": "Error", "message": "'iu': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 84, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 85, "severity": "Error", "message": "'hf': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 84, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 85, "severity": "Error", "message": "'hf': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 85, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 86, "severity": "Error", "message": "'hf': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 85, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 86, "severity": "Error", "message": "'hf': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 86, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 87, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsHfFloat' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 86, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 87, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsHfFloat' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 87, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 88, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsHfFloat' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 87, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 88, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsHfFloat' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 88, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 89, "severity": "Error", "message": "'hf': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 88, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 89, "severity": "Error", "message": "'hf': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 89, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 90, "severity": "Error", "message": "'fd': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 89, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 90, "severity": "Error", "message": "'fd': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 90, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 91, "severity": "Error", "message": "'fd': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 90, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 91, "severity": "Error", "message": "'fd': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 91, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 92, "severity": "Error", "message": "'fd': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 91, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 92, "severity": "Error", "message": "'fd': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 92, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 93, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsSpVec' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 92, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 93, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsSpVec' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 93, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 94, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsSpVec' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 93, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 94, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsSpVec' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 94, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 95, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsSpInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 94, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 95, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsSpInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 95, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 96, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsSpInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 95, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 96, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsSpInt' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 96, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 97, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsSpVec' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 96, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 97, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsSpVec' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 97, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 98, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsTrHalf2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 97, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 98, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsTrHalf2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 98, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 99, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsTrHalf2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 98, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 99, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsTrHalf2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 99, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 100, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsTrHalf2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 99, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 100, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsTrHalf2' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 103, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 104, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsTwoA' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 103, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 104, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsTwoA' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 104, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 105, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsTwoB' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 104, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 105, "severity": "Error", "message": "cannot implicitly convert from 'const struct SlsTwoB' to 'struct SlsNone'"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 105, "subshader": 0, "pass": 0, "stage": "vertex", "success": false, "messages": [
+      {"line": 106, "severity": "Error", "message": "'two': ambiguous function call"}
+    ]},
+    {"platform": "d3d11", "keywords": [], "line": 105, "subshader": 0, "pass": 1, "stage": "vertex", "success": false, "messages": [
+      {"line": 106, "severity": "Error", "message": "'two': ambiguous function call"}
+    ]}
+  ]
+}

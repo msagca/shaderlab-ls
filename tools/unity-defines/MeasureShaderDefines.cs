@@ -1,5 +1,5 @@
 // Measures the macros Unity's shader compiler defines before a program's code, for shaderlab-ls to bundle, and captures
-// what Unity's preprocessor makes of shaderlab-ls's test shaders. Copy this file into an Editor folder of a Unity
+// what Unity's preprocessor and compiler make of shaderlab-ls's test shaders. Copy this file into an Editor folder of a Unity
 // project and run Tools > shaderlab-ls > Measure Shader Defines, or run it in batch mode:
 //
 //   Unity -batchmode -quit -projectPath <project> -executeMethod ShaderlabLs.MeasureShaderDefines.Batch [-slsOutput <file>]
@@ -742,19 +742,24 @@ namespace ShaderlabLs
             Directory.CreateDirectory(output);
             Directory.CreateDirectory(ProbeFolder);
             var problems = new List<string>();
-            var spec = new Regex(@"^\s*//\s*capture:\s*(\S+)((?:\s+\w+)*)\s*$");
+            var spec = new Regex(@"^\s*//\s*(capture|compile):\s*(\S+)((?:\s+\w+)*)\s*$");
             try
             {
+                // The files the shaders include go next to them first, so an #include of one by its name finds it.
+                foreach (string file in Directory.GetFiles(folder, "*.hlsl"))
+                    File.Copy(file, ProbeFolder + "/" + Path.GetFileName(file), true);
+                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
                 foreach (string file in Directory.GetFiles(folder, "*.shader").OrderBy(f => f, StringComparer.Ordinal))
                 {
                     string name = Path.GetFileNameWithoutExtension(file);
                     string text = File.ReadAllText(file);
                     var captures = new List<(string Platform, string[] Keywords)>();
+                    var compiles = new List<(string Platform, string[] Keywords)>();
                     foreach (string line in text.Split('\n'))
                     {
                         Match match = spec.Match(line.TrimEnd('\r'));
                         if (match.Success)
-                            captures.Add((match.Groups[1].Value, match.Groups[2].Value.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)));
+                            (match.Groups[1].Value == "capture" ? captures : compiles).Add((match.Groups[2].Value, match.Groups[3].Value.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)));
                     }
                     string path = ProbeFolder + "/" + name + ".shader";
                     File.WriteAllText(path, text);
@@ -796,6 +801,63 @@ namespace ShaderlabLs
                                         .Append(", \"keywords\": [").Append(string.Join(", ", keywords.Select(Quote))).Append("]")
                                         .Append(", \"subshader\": ").Append(s).Append(", \"pass\": ").Append(p)
                                         .Append(", \"stage\": ").Append(Quote(stageName)).Append(", \"code\": ").Append(Quote(variant.PreprocessedCode)).Append('}');
+                                    first = false;
+                                }
+                            }
+                        }
+                    }
+                    // What the compiler says of each pass: its errors and warnings, by line of the shader. Unity gives a
+                    // compile's first error only, so each line with an sls_o_ name in it is compiled on its own, with
+                    // the others blanked, and its entry has its line.
+                    json.Append("\n  ],\n  \"compiles\": [");
+                    first = true;
+                    string[] lines = text.Split('\n');
+                    var cases = Enumerable.Range(0, lines.Length).Where(i => lines[i].Contains("sls_o_")).ToList();
+                    var versions = cases.Count == 0 ? new List<(int Line, Shader Shader)> { (0, shader) } : new List<(int, Shader)>();
+                    foreach (int line in cases)
+                    {
+                        string casePath = ProbeFolder + "/" + name + "_" + (line + 1) + ".shader";
+                        File.WriteAllText(casePath, string.Join("\n", lines.Select((l, i) => i == line || !cases.Contains(i) ? l : (l.EndsWith("\r") ? "\r" : ""))));
+                        AssetDatabase.ImportAsset(casePath, ImportAssetOptions.ForceSynchronousImport);
+                        Shader caseShader = AssetDatabase.LoadAssetAtPath<Shader>(casePath);
+                        if (caseShader == null)
+                            problems.Add(name + ", line " + (line + 1) + ": did not import");
+                        else
+                            versions.Add((line + 1, caseShader));
+                    }
+                    foreach (var (platformName, keywords) in compiles)
+                    {
+                        Platform platform = Platforms.FirstOrDefault(p => p.Name == platformName);
+                        ShaderCompilerPlatform compiler = default;
+                        if (platform.Name == null || !platform.Compilers.Any(c => Enum.TryParse(c, out compiler)) || !Enum.TryParse(platform.BuildTarget, out BuildTarget buildTarget))
+                        {
+                            problems.Add(name + ": no platform " + platformName + " in this editor");
+                            continue;
+                        }
+                        foreach (var (line, version) in versions)
+                        {
+                            ShaderData versionData = ShaderUtil.GetShaderData(version);
+                            for (int s = 0; s < versionData.SubshaderCount; ++s)
+                            {
+                                ShaderData.Subshader subshader = versionData.GetSubshader(s);
+                                for (int p = 0; p < subshader.PassCount; ++p)
+                                {
+                                    ShaderData.VariantCompileInfo variant = subshader.GetPass(p).CompileVariant(ShaderType.Vertex, keywords, compiler, buildTarget, true);
+                                    json.Append(first ? "\n" : ",\n").Append("    {\"platform\": ").Append(Quote(platformName))
+                                        .Append(", \"keywords\": [").Append(string.Join(", ", keywords.Select(Quote))).Append("]");
+                                    if (line > 0)
+                                        json.Append(", \"line\": ").Append(line);
+                                    json.Append(", \"subshader\": ").Append(s).Append(", \"pass\": ").Append(p)
+                                        .Append(", \"stage\": \"vertex\", \"success\": ").Append(variant.Success ? "true" : "false").Append(", \"messages\": [");
+                                    bool firstMessage = true;
+                                    foreach (ShaderMessage message in variant.Messages)
+                                    {
+                                        json.Append(firstMessage ? "\n" : ",\n").Append("      {\"line\": ").Append(message.line)
+                                            .Append(", \"severity\": ").Append(Quote(message.severity.ToString()))
+                                            .Append(", \"message\": ").Append(Quote(message.message)).Append('}');
+                                        firstMessage = false;
+                                    }
+                                    json.Append(firstMessage ? "]}" : "\n    ]}");
                                     first = false;
                                 }
                             }

@@ -62,6 +62,9 @@ std::vector<size_t> Analysis::visibleUnits(size_t unit) const {
   return result;
 }
 namespace {
+  std::optional<fs::path> resolveIncludeCached(const std::shared_ptr<const UnityProject> &project, std::string_view name, const fs::path &dir);
+} // namespace
+namespace {
   void addDiagnostic(Analysis &analysis, Span span, Severity severity, std::string message) {
     Diagnostic diagnostic;
     diagnostic.span = span;
@@ -165,6 +168,12 @@ namespace {
     MacroState state;
     state.closed = a.kind != DocumentKind::HlslInclude;
     state.elsewhere = std::move(elsewhere);
+    state.file = a.path;
+    state.include = [project = UnityProject::forFile(a.path, options.editorOverride)](std::string_view name, const fs::path &from) -> std::shared_ptr<const IncludedCode> {
+      auto resolved = resolveIncludeCached(project, name, from.parent_path());
+      auto file = resolved ? loadCachedFile(*resolved) : nullptr;
+      return file ? std::shared_ptr<const IncludedCode>(file, &file->code) : nullptr;
+    };
     bool compute = a.kind == DocumentKind::Compute;
     int target = compute ? 50 : 25;
     // The program's pragmas, and those of the files it includes with #include_with_pragmas, whose keyword sets are
@@ -295,6 +304,11 @@ namespace {
       state.defined["SHADER_TARGET"] = target;
     if (project->versionMacro() > 0)
       state.defined["UNITY_VERSION"] = project->versionMacro();
+    // Unity includes these in CGPROGRAM code before the code itself.
+    if (a.kind == DocumentKind::ShaderLab && a.units[u].block >= 0 && isCgBlock(a.shader.blocks[a.units[u].block].kind)) {
+      for (std::string_view name : kCgImplicitIncludes)
+        includeFile(name, state);
+    }
     // The `defines` setting says what is defined, whatever the table says.
     for (const ShaderDefine &define : options.defines) {
       state.defined[define.name] = defineValue(define.value);
@@ -303,32 +317,18 @@ namespace {
     }
     return state;
   }
-  // Names Unity or an include file of `a` may define, which a condition can't be sure of either way. Unity defines
-  // more of the SHADER_API_, SHADER_AVAILABLE_ and SHADER_REQUIRE_ families than the few the state sets, depending on
-  // the platform and target (SHADER_API_DX11 and SHADER_AVAILABLE_DERIVATIVES for Direct3D 11), so a name of those
-  // families that the state doesn't set is not known either.
-  std::function<bool(std::string_view)> definedElsewhere(const Analysis &a, const fs::path &editorOverride) {
-    auto included = std::make_shared<std::optional<std::set<std::string, std::less<>>>>();
-    return [&a, editorOverride, included](std::string_view name) {
+  // Names Unity may define, which a condition can't be sure of either way where the state doesn't set them. Unity
+  // defines more of the SHADER_API_, SHADER_AVAILABLE_ and SHADER_REQUIRE_ families than the few the state sets,
+  // depending on the platform and target (SHADER_API_DX11 and SHADER_AVAILABLE_DERIVATIVES for Direct3D 11), so a name
+  // of those families that the state doesn't set is not known either. What include files define, the walk of the #if
+  // directives reads from them, and an #include of a file not found leaves every name not known.
+  std::function<bool(std::string_view)> definedElsewhere() {
+    return [](std::string_view name) {
       for (std::string_view prefix : {"__", "UNITY_", "SHADER_STAGE_", "SHADER_API_", "SHADER_AVAILABLE_", "SHADER_REQUIRE_"}) {
         if (name.starts_with(prefix))
           return true;
       }
-      if (!*included) {
-        included->emplace();
-        std::vector<size_t> code;
-        for (size_t u = 0; u < a.units.size(); ++u) {
-          if (!a.isGlsl(u))
-            code.push_back(u);
-        }
-        for (const auto &file : includedFiles(a, code, editorOverride)) {
-          for (const HlslDecl &decl : file->scan.decls) {
-            if (decl.kind == DeclKind::Macro)
-              (*included)->insert(decl.name);
-          }
-        }
-      }
-      return (*included)->contains(name);
+      return false;
     };
   }
   // The code in both lists.
@@ -368,7 +368,7 @@ namespace {
       if (!site)
         return std::nullopt;
       auto [u, v, include] = *site;
-      MacroState state = unitState(program, u, options, {{}, options.variant.global}, definedElsewhere(program, options.editorOverride));
+      MacroState state = unitState(program, u, options, {{}, options.variant.global}, definedElsewhere());
       // What the program defines before the #include, in the blocks before it and in its own up to it.
       bool compiled = true;
       for (size_t w : program.visibleUnits(u)) {
@@ -392,7 +392,7 @@ namespace {
   // An include file is worked out in the programs that include it when there are any, and with what it defines
   // itself when not: a condition on anything else is then not known either way.
   void findInactiveCode(Analysis &a, const AnalyzeOptions &options) {
-    auto elsewhere = definedElsewhere(a, options.editorOverride);
+    auto elsewhere = definedElsewhere();
     for (size_t u = 0; u < a.units.size(); ++u) {
       if (a.isGlsl(u))
         continue;
@@ -449,6 +449,35 @@ namespace {
       }
     }
   }
+  // Scans each unit again with the macros it sees before its code: those of the files it includes, then those of the
+  // include blocks before it, so that a declaration written with a macro reads as what it expands to.
+  void expandIncludedMacros(Analysis &a, const AnalyzeOptions &options) {
+    for (size_t u = 0; u < a.units.size(); ++u) {
+      if (a.isGlsl(u))
+        continue;
+      std::vector<size_t> visible = a.visibleUnits(u);
+      auto included = includedMacros(includedFiles(a, visible, options.editorOverride));
+      hlsl::MacroIndex blocks;
+      for (size_t v : visible) {
+        if (v == u)
+          continue;
+        for (const hlsl::Macro &macro : a.units[v].scan.macros)
+          hlsl::addMacro(blocks, macro);
+      }
+      if (included->empty() && blocks.empty())
+        continue;
+      auto lookup = [&](std::string_view name) -> const hlsl::Macro * {
+        auto file = included->find(name);
+        const hlsl::Macro *fromFile = file == included->end() ? nullptr : file->second;
+        auto block = blocks.find(name);
+        // An include block's macro comes after the files', unless it has nothing in it and theirs has.
+        if (block != blocks.end() && (!fromFile || !block->second->body.empty() || fromFile->body.empty()))
+          return block->second;
+        return fromFile;
+      };
+      a.units[u].scan = scanHlsl(a.text, a.units[u].range, lookup);
+    }
+  }
 } // namespace
 std::shared_ptr<const Analysis> analyze(fs::path path, std::string text, const AnalyzeOptions &options) {
   auto analysis = std::make_shared<Analysis>();
@@ -476,6 +505,7 @@ std::shared_ptr<const Analysis> analyze(fs::path path, std::string text, const A
       unit.scan = scanHlsl(analysis->text, unit.range);
     analysis->units.push_back(std::move(unit));
   }
+  expandIncludedMacros(*analysis, options);
   for (size_t i = 0; i < analysis->units.size(); ++i) {
     if (analysis->isGlsl(i))
       continue;
@@ -565,9 +595,12 @@ std::string rewriteForFxc(std::string_view original, bool *pragmaOnce, const std
         while (k < line.size() && isIdentChar(line[k]))
           ++k;
         std::string_view name = line.substr(nameBegin, k - nameBegin);
-        if (name == "once" && pragmaOnce)
+        // Unity 6000.6 reads a file again for each #include unless #pragma once is its first line, as measured with
+        // tools/unity-defines; anywhere else the pragma does nothing there, so it is blanked here too.
+        bool firstLine = start == 0 && i == (withoutBom.empty() ? 0 : 3);
+        if (name == "once" && firstLine && pragmaOnce)
           *pragmaOnce = true;
-        if (!ref::isStandardHlslPragma(name)) {
+        if (!ref::isStandardHlslPragma(name) || (name == "once" && !firstLine)) {
           if (!line.empty() && line.back() == '\r')
             out.push_back('\r');
           handled = true;
@@ -595,6 +628,28 @@ std::string rewriteForFxc(std::string_view original, bool *pragmaOnce, const std
 namespace {
   // How long what was read from disk is trusted before the file is looked at again.
   constexpr auto kFileRecheck = std::chrono::seconds(2);
+  // Where an #include leads, kept for a moment: the walk of the #if directives follows hundreds of them on each edit,
+  // and each would otherwise ask the file system about every place the file might be.
+  std::optional<fs::path> resolveIncludeCached(const std::shared_ptr<const UnityProject> &project, std::string_view name, const fs::path &dir) {
+    struct Entry {
+      std::chrono::steady_clock::time_point checked;
+      std::optional<fs::path> resolved;
+      std::shared_ptr<const UnityProject> project; // kept, so that no other project takes its place in the key
+    };
+    static std::mutex mutex;
+    static RecentCache<Entry> cache(8192);
+    std::string key = std::to_string(reinterpret_cast<uintptr_t>(project.get())) + "\n" + pathKey(dir) + "\n" + std::string(name);
+    auto now = std::chrono::steady_clock::now();
+    {
+      std::lock_guard lock(mutex);
+      if (auto *entry = cache.find(key); entry && now - entry->checked < kFileRecheck)
+        return entry->resolved;
+    }
+    auto resolved = project->resolveInclude(name, dir);
+    std::lock_guard lock(mutex);
+    cache.put(key, {now, resolved, project});
+    return resolved;
+  }
 } // namespace
 std::vector<std::shared_ptr<const CachedFile>> followIncludes(const Analysis &a, const std::vector<size_t> &units, const fs::path &editorOverride);
 std::shared_ptr<const CachedFile> loadCachedFile(const fs::path &path) {
@@ -638,9 +693,41 @@ std::shared_ptr<const CachedFile> loadCachedFile(const fs::path &path) {
   bool once = false;
   rewriteForFxc(file->text, &once);
   file->pragmaOnce = once;
+  file->code = {path, directivesOf(file->text, {0, file->text.size()}), once, {}};
+  file->code.guard = includeGuard(file->code.directives);
   std::lock_guard lock(mutex);
   cache.put(key, {time, now, file});
   return file;
+}
+std::shared_ptr<const hlsl::MacroIndex> includedMacros(const std::vector<std::shared_ptr<const CachedFile>> &files) {
+  // The index points into the files' scans, so it keeps the files.
+  struct Entry {
+    std::vector<std::shared_ptr<const CachedFile>> files;
+    hlsl::MacroIndex index;
+  };
+  static std::mutex mutex;
+  // A few include trees at a time: a document's code blocks usually share one, and an edit asks for it again.
+  static RecentCache<std::shared_ptr<const Entry>> cache(16);
+  // A cached file is replaced, not changed, when it changes on disk, so the files are known by where they are in
+  // memory; the entry keeps them, so no other file can take that place meanwhile.
+  std::string key;
+  for (const auto &file : files)
+    key += std::to_string(reinterpret_cast<uintptr_t>(file.get())) + ",";
+  {
+    std::lock_guard lock(mutex);
+    if (auto *entry = cache.find(key))
+      return {*entry, &(*entry)->index};
+  }
+  auto entry = std::make_shared<Entry>();
+  entry->files = files;
+  for (const auto &file : files) {
+    for (const hlsl::Macro &macro : file->scan.macros)
+      hlsl::addMacro(entry->index, macro);
+  }
+  std::shared_ptr<const Entry> stored = entry;
+  std::lock_guard lock(mutex);
+  cache.put(key, stored);
+  return {stored, &stored->index};
 }
 std::vector<std::shared_ptr<const CachedFile>> includedFiles(const Analysis &a, const std::vector<size_t> &units, const fs::path &editorOverride) {
   auto now = std::chrono::steady_clock::now();

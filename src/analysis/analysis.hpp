@@ -1,4 +1,5 @@
 #pragma once
+#include <analysis/conditionals.hpp>
 #include <analysis/variant.hpp>
 #include <chrono>
 #include <common/text.hpp>
@@ -69,13 +70,18 @@ struct CachedFile {
   LineIndex lines;
   HlslScan scan;
   bool pragmaOnce = false;
+  IncludedCode code; // its directives, for the walk of an includer's #if directives
 };
 std::shared_ptr<const CachedFile> loadCachedFile(const std::filesystem::path &path);
 // The files the code of `units` includes, directly or not, in the order they are reached; CGPROGRAM code also gets
 // the files Unity includes in it (kCgImplicitIncludes). At most 400.
 std::vector<std::shared_ptr<const CachedFile>> includedFiles(const Analysis &analysis, const std::vector<size_t> &units, const std::filesystem::path &editorOverride);
-// Rewrites code that Unity's shader preprocessor accepts but FXC's does not, keeping line and column positions:
-// - Unity #pragma lines are blanked;
+// The macros `files` define, by name: of several definitions, the last, unless it has nothing in it and an earlier one
+// has. Kept while the files are unchanged, so that an edit doesn't gather them all again.
+std::shared_ptr<const hlsl::MacroIndex> includedMacros(const std::vector<std::shared_ptr<const CachedFile>> &files);
+// Rewrites code that Unity's shader preprocessor accepts but FXC's does not, keeping line and column positions, and
+// sets `pragmaOnce` when the first line is #pragma once:
+// - Unity #pragma lines are blanked, and so is #pragma once anywhere but on the first line, as Unity ignores it there;
 // - #include_with_pragmas and #define_for_platform_compiler become #include and #define;
 // - macros declared with an empty parameter list, NAME(), become object-like, and so do their call sites.
 std::string rewriteForFxc(std::string_view hlsl, bool *pragmaOnce = nullptr, const std::set<std::string> *zeroParamMacros = nullptr);

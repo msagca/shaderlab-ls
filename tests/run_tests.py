@@ -1175,6 +1175,223 @@ def main():
     check(inner is not None and inner["signatures"][0]["label"].startswith("T sqrt") and inner["activeParameter"] == 0, "an intrinsic, inside another call")
     check(outer is not None and outer["signatures"][0]["label"].startswith("T lerp") and outer["activeParameter"] == 2, "and the call around it, on its third parameter")
 
+    print("overloads")
+    overload_lines = [
+        "float pick(float x) { return x; }",
+        "float pick(float2 x) { return x.y; }",
+        "half3 pick(half3 x, float s = 1) { return x * s; }",
+        "struct Surface { float3 normal; };",
+        "float shade(Surface s) { return 1; }",
+        "float shade(float3 n) { return 0; }",
+        "float mix(float a, float b) { return a; }",
+        "float2 mix(float2 a, float2 b) { return a; }",
+        "float4 vert(float4 p : POSITION) : SV_POSITION",
+        "{",
+        "    float2 v = 0;",
+        "    Surface surface;",
+        "    float a = pick(v);",
+        "    float b = pick(1.0);",
+        "    float c = pick(float3(1, 2, 3).xy);",
+        "    float d = shade(surface);",
+        "    float e = shade(surface.normal * 2);",
+        "    float f = pick(normalize(v));",
+        "    float g = pick(unknownThing);",
+        "    float h = pick(v.x + 1);",
+        "    half3 k = pick(half3(0, 0, 0), 2);",
+        "    float m = pick(lerp(v, v, 0.5));",
+        "    float2 n = mix(v, v);",
+        "    return pick(pick(v));",
+        "}",
+    ]
+    overload_uri = uri_for(FIXTURES / "unsaved_overloads.hlsl")
+    client.notify("textDocument/didOpen", {"textDocument": {"uri": overload_uri, "languageId": "hlsl", "version": 1,
+                                                            "text": "\n".join(overload_lines) + "\n"}})
+
+    def overload_at(needle, skip=1, occurrence=0):
+        line = next(i for i, text in enumerate(overload_lines) if needle in text)
+        column = overload_lines[line].index(needle)
+        for _ in range(occurrence):
+            column = overload_lines[line].index(needle, column + 1)
+        return {"textDocument": {"uri": overload_uri}, "position": {"line": line, "character": column + skip}}
+
+    def targets(needle, occurrence=0):
+        found = client.request("textDocument/definition", overload_at(needle, occurrence=occurrence))
+        found = found if isinstance(found, list) else [found] if found else []
+        return sorted(x["range"]["start"]["line"] for x in found)
+
+    for needle, line, why in [
+        ("pick(v);", 1, "a float2 argument"),
+        ("pick(1.0)", 0, "a literal float, which fits float better than half3"),
+        ("pick(float3", 1, "a swizzle of a constructor"),
+        ("shade(surface)", 4, "a struct argument"),
+        ("shade(surface.normal", 5, "an operation on a field"),
+        ("pick(normalize", 1, "an intrinsic that returns its argument's size"),
+        ("pick(v.x", 0, "a component plus a literal int"),
+        ("pick(half3", 2, "two arguments, the second for a parameter with a default value"),
+        ("pick(lerp", 1, "an intrinsic that returns its T argument's type"),
+        ("mix(v, v)", 7, "two float2 arguments"),
+    ]:
+        found = targets(needle)
+        check(found == [line], f"definition picks the overload for {why}: {found}")
+    check(targets("pick(pick", 0) == [0] and targets("pick(v));") == [1],
+          "a call whose argument is another call takes that call's return type: " + str([targets("pick(pick"), targets("pick(v));")]))
+    check(targets("pick(unknownThing)") == [0, 1, 2], "an argument of unknown type goes to every overload: " + str(targets("pick(unknownThing)")))
+    check(targets("pick(float2") == [1], "definition on an overload's own name is that overload: " + str(targets("pick(float2")))
+    hover = client.request("textDocument/hover", overload_at("pick(v);"))
+    check(hover is not None and "float pick(float2 x)" in hover["contents"]["value"], "hover shows the overload the arguments choose")
+    helped = client.request("textDocument/signatureHelp", overload_at("mix(v, v)", len("mix(v, ")))
+    check(helped is not None and helped["activeSignature"] == 1 and helped["activeParameter"] == 1,
+          "signature help chooses the overload the arguments typed so far fit: " + str(helped and helped["activeSignature"]))
+    helped = client.request("textDocument/signatureHelp", overload_at("pick(v);", len("pick(")))
+    check(helped is not None and helped["activeSignature"] == 0, "and the first with room before any is typed")
+    with tempfile.TemporaryDirectory() as temp:
+        folder = pathlib.Path(temp).resolve()
+        (folder / "Lib.hlsl").write_text("float tint(float x) { return x; }\nfloat3 tint(float3 x) { return x; }\n", encoding="utf-8")
+        main_text = '#include "Lib.hlsl"\nfloat3 f(float3 c) { return tint(c); }\n'
+        (folder / "Main.hlsl").write_text(main_text, encoding="utf-8")
+        main_uri = uri_for(folder / "Main.hlsl")
+        client.notify("textDocument/didOpen", {"textDocument": {"uri": main_uri, "languageId": "hlsl", "version": 1, "text": main_text}})
+        found = client.request("textDocument/definition", {"textDocument": {"uri": main_uri},
+                                                           "position": {"line": 1, "character": main_text.splitlines()[1].index("tint(") + 1}})
+        check(found is not None and not isinstance(found, list) and found["uri"].endswith("Lib.hlsl") and found["range"]["start"]["line"] == 1,
+              "definition picks among the overloads of an included file: " + str(found))
+        client.notify("textDocument/didClose", {"textDocument": {"uri": main_uri}})
+        client.request("workspace/symbol", {"query": ""})  # waits for the index to read the closed file again
+
+    print("macros")
+    macro_lines = [
+        "#define MY_INSTANCE_ID uint instanceID : SV_InstanceID;",
+        "#define MY_REAL3 float3",
+        "#define AT_LEAST(a, b) ((a) >= (b))",
+        "#define MY_LEVEL 5",
+        "struct Attributes",
+        "{",
+        "    float4 positionOS : POSITION;",
+        "    MY_INSTANCE_ID",
+        "};",
+        "#if AT_LEAST(MY_LEVEL, 10)",
+        "float neverCompiled;",
+        "#endif",
+        "float4 vert(Attributes input) : SV_POSITION",
+        "{",
+        "    MY_REAL3 n = 0;",
+        "    float2 v = n.xy;",
+        "    uint id = input.instanceID;",
+        "    return n.x;",
+        "}",
+    ]
+    macro_uri = uri_for(FIXTURES / "unsaved_macros.hlsl")
+    client.notify("textDocument/didOpen", {"textDocument": {"uri": macro_uri, "languageId": "hlsl", "version": 1,
+                                                            "text": "\n".join(macro_lines) + "\n"}})
+    macro_faded = sorted(x["range"]["start"]["line"] for x in diags(client, macro_uri) if x.get("tags") == [1])
+
+    def macro_at(needle, skip=0):
+        line = next(i for i, text in enumerate(macro_lines) if needle in text)
+        return {"textDocument": {"uri": macro_uri}, "position": {"line": line, "character": macro_lines[line].index(needle) + skip}}
+
+    fields = labels(client.request("textDocument/completion", macro_at("input.instanceID", len("input."))))
+    check({"positionOS", "instanceID"} <= fields, "a field a macro declares is a member: " + str(fields))
+    found = client.request("textDocument/definition", macro_at("input.instanceID", len("input.") + 1))
+    check(found is not None and found["range"]["start"]["line"] == 7, "definition of a field a macro declares goes to the macro's use: " + str(found))
+    hover = client.request("textDocument/hover", macro_at("input.instanceID", len("input.") + 1))
+    check(hover is not None and "instanceID" in hover["contents"]["value"], "and hover shows it")
+    components = labels(client.request("textDocument/completion", macro_at("n.xy", len("n."))))
+    check({"x", "y", "z"} <= components and "w" not in components, "a local whose type is a macro has the type's members: " + str(sorted(components)[:8]))
+    check(macro_faded == [10], "a function-like macro's call in #if is expanded: " + str(macro_faded))
+
+    def rename_refusal(position):
+        try:
+            client.request("textDocument/rename", {**position, "newName": "renamed"})
+        except AssertionError as error:
+            return str(error)
+        return ""
+
+    check("macro" in rename_refusal(macro_at("input.instanceID", len("input.") + 1)), "renaming a field a macro declares is refused")
+    renamed = client.request("textDocument/rename", {**macro_at("n.xy"), "newName": "normal"})
+    check(renamed is not None and len(renamed["changes"][macro_uri]) == 3, "a local declared with a macro type renames as usual")
+    client.notify("textDocument/didClose", {"textDocument": {"uri": macro_uri}})
+    with tempfile.TemporaryDirectory() as temp:
+        folder = pathlib.Path(temp).resolve()
+        (folder / "Defs.hlsl").write_text("#define EXTRA_FIELD float extra;\n#define REAL2 float2\n#define DECLARE_TEX(name) Texture2D name; SamplerState sampler##name\n",
+                                          encoding="utf-8")
+        user_text = "\n".join([
+            '#include "Defs.hlsl"',
+            '#include "Missing.hlsl"',
+            "struct S { float a; EXTRA_FIELD };",
+            "DECLARE_TEX(_Main);",
+            "#if FROM_MISSING",
+            "float maybe;",
+            "#endif",
+            "float f(S s, REAL2 uv) { return s.extra + uv.x + _Main.Sample(sampler_Main, uv).x; }",
+        ]) + "\n"
+        (folder / "User.hlsl").write_text(user_text, encoding="utf-8")
+        user_uri = uri_for(folder / "User.hlsl")
+        user_lines = user_text.split("\n")
+        client.notify("textDocument/didOpen", {"textDocument": {"uri": user_uri, "languageId": "hlsl", "version": 1, "text": user_text}})
+        user_faded = sorted(x["range"]["start"]["line"] for x in diags(client, user_uri) if x.get("tags") == [1])
+
+        def user_at(needle, skip=0):
+            line = next(i for i, text in enumerate(user_lines) if needle in text)
+            return {"textDocument": {"uri": user_uri}, "position": {"line": line, "character": user_lines[line].index(needle) + skip}}
+
+        check("extra" in labels(client.request("textDocument/completion", user_at("s.extra", 2))), "a field an included file's macro declares")
+        check("y" in labels(client.request("textDocument/completion", user_at("uv.x", 3))), "a parameter whose type is an included file's macro")
+        found = client.request("textDocument/definition", user_at("sampler_Main", 1))
+        check(found is not None and found["range"]["start"]["line"] == 3, "a name a macro pastes together goes to the macro's use: " + str(found))
+        check("Sample" in labels(client.request("textDocument/completion", user_at("_Main.Sample", 6))), "a texture an included file's macro declares")
+        check("macro" in rename_refusal(user_at("sampler_Main", 1)), "renaming a name a macro pastes together is refused")
+        check(user_faded == [], "an include that can't be found leaves what it might define unknown, without an editor: " + str(user_faded))
+        client.notify("textDocument/didClose", {"textDocument": {"uri": user_uri}})
+        client.request("workspace/symbol", {"query": ""})  # waits for the index to read the closed file again
+    # The macros of included files settle #if as they would in the compile, but those of an #include that may not be
+    # compiled are not known, and after an #include of a file not found, nothing not known before is.
+    with tempfile.TemporaryDirectory() as temp:
+        folder = pathlib.Path(temp).resolve()
+        (folder / "Maybe.hlsl").write_text("#define MAYBE_LEVEL 1\n", encoding="utf-8")
+        (folder / "Opens.hlsl").write_text('#include "Nowhere.hlsl"\n', encoding="utf-8")
+        (folder / "Known.hlsl").write_text("#define KNOWN_LEVEL 1\n", encoding="utf-8")
+        walk_lines = [
+            'Shader "Walk" { SubShader { Pass {',
+            "HLSLPROGRAM",
+            "#pragma vertex v",
+            "#pragma fragment f",
+            '#include "Known.hlsl"',
+            "#ifdef UNITY_SLS_NOT_KNOWN",
+            '#include "Maybe.hlsl"',
+            "#endif",
+            "#if KNOWN_LEVEL == 0",
+            "float knownOff;",
+            "#endif",
+            "#ifdef MAYBE_LEVEL",
+            "float maybeOn;",
+            "#endif",
+            "#ifndef MAYBE_LEVEL",
+            "float maybeOff;",
+            "#endif",
+            "#ifdef LATER_NAME",
+            "float laterBefore;",
+            "#endif",
+            '#include "Opens.hlsl"',
+            "#ifdef LATER_NAME",
+            "float laterAfter;",
+            "#endif",
+            "float4 v() : SV_POSITION { return 0; }",
+            "half4 f() : SV_Target { return 0; }",
+            "ENDHLSL",
+            "} } }",
+        ]
+        (folder / "Walk.shader").write_text("\n".join(walk_lines) + "\n", encoding="utf-8")
+        walk_uri = open_doc(client, folder / "Walk.shader")
+        walk_faded = {walk_lines[line] for x in diags(client, walk_uri) if x.get("tags") == [1]
+                      for line in range(x["range"]["start"]["line"], x["range"]["end"]["line"] + 1)}
+        check("float knownOff;" in walk_faded, "#if reads the macros of an included file: " + str(walk_faded))
+        check("float maybeOn;" not in walk_faded and "float maybeOff;" not in walk_faded,
+              "what an #include that may not be compiled defines is not known: " + str(walk_faded))
+        check("float laterBefore;" in walk_faded and "float laterAfter;" not in walk_faded,
+              "after an #include of a file not found, a name not known before is not known: " + str(walk_faded))
+        client.notify("textDocument/didClose", {"textDocument": {"uri": walk_uri}})
+        client.request("workspace/symbol", {"query": ""})  # waits for the index to read the closed file again
+
     print("references / highlights / rename")
     refs_source = "\n".join([
         'Shader "Tests/References"',
@@ -1981,6 +2198,9 @@ def main():
         (project / "Assets").mkdir()
         (project / "ProjectSettings").mkdir()
         (project / "ProjectSettings" / "ProjectVersion.txt").write_text(f"m_EditorVersion: {data['unity']}\n", encoding="utf-8")
+        # The files the shaders include, where an #include of one by its name finds it, as in the capture.
+        for include in unity_dir.glob("*.hlsl"):
+            shutil.copy(include, project / "Assets" / include.name)
         server = Client(exe)
         server.request("initialize", {"processId": None, "rootUri": uri_for(project), "capabilities": {},
                                       "initializationOptions": {"diagnostics": {"compiler": "none"}, "indexCache": False}})
@@ -2007,6 +2227,44 @@ def main():
                         wrong.append(found.group(0) + " is not dimmed but Unity leaves it out")
             check(not wrong, f"Unity {data['unity']} agrees on {fixture.name} for {platform}" +
                   (" with " + " ".join(keywords) if keywords else "") + ": " + "; ".join(wrong))
+        # Which overload each sls_o_ line's call chooses, by the struct Unity's compiler names in its error, or none
+        # where it calls the call ambiguous. A line the passes, compiled with different compilers, disagree on says
+        # nothing.
+        chosen = {}
+        for entry in data.get("compiles", []):
+            if "line" not in entry:
+                continue
+            text = " ".join(m["message"] for m in entry["messages"] if m["severity"] == "Error")
+            found = re.search(r"struct (\w+)' to", text)
+            answer = found.group(1) if found else "ambiguous" if "ambiguous" in text else None
+            chosen.setdefault(entry["line"], set()).add(answer)
+        if chosen:
+            server.notify("workspace/didChangeConfiguration", {"settings": {"platform": "d3d11", "keywords": []}})
+            uri = uri_for(project / "Assets" / f"{fixture.stem}.shader")
+            server.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "shaderlab", "version": 1,
+                                                                    "text": "\n".join(fixture_lines) + "\n"}})
+            server.diagnostics(uri, 1)
+        for line, answers in sorted(chosen.items()):
+            answer = next(iter(answers))
+            text = fixture_lines[line - 1]
+            call = re.search(r"= (\w+)\(", text)
+            if len(answers) != 1 or answer is None or not call:
+                continue
+            at = {"textDocument": {"uri": uri}, "position": {"line": line - 1, "character": call.start(1) + 1}}
+            found = server.request("textDocument/definition", at)
+            # With every argument typed: at the call's closing parenthesis, the last on the line.
+            helped = server.request("textDocument/signatureHelp", {**at, "position": {"line": line - 1, "character": text.rindex(")")}})
+            label = helped["signatures"][helped["activeSignature"]]["label"] if helped and helped.get("signatures") else ""
+            if answer == "ambiguous":
+                check(isinstance(found, list) and len(found) >= 2,
+                      f"Unity {data['unity']} finds {text.strip()} ambiguous, and definition goes to every overload: {found}")
+            else:
+                target = found if not isinstance(found, list) else (found[0] if len(found) == 1 else None)
+                landed = fixture_lines[target["range"]["start"]["line"]] if target else ""
+                check(f"{answer} {call.group(1)}(" in landed,
+                      f"Unity {data['unity']} chooses {answer} for {text.strip()}, and so does definition: {landed.strip() or found}")
+                check(label.startswith(answer + " "),
+                      f"Unity {data['unity']} chooses {answer} for {text.strip()}, and so does signature help: {label}")
         server.request("shutdown", None)
         server.notify("exit", None)
         server.proc.wait(timeout=10)
