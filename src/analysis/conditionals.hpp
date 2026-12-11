@@ -63,6 +63,8 @@ struct MacroState {
 // condition leaves out: from the line after the directive that turns it off to the start of the one that turns it
 // back on.
 std::vector<Span> inactiveRegions(std::string_view text, Span range, MacroState &state);
+// Whether `name` is defined where `state` has got to: nullopt when that is not known.
+std::optional<bool> isDefined(const MacroState &state, std::string_view name);
 // Reads the file `#include "name"` brings in at the start of the code, as Unity's implicit includes are.
 void includeFile(std::string_view name, MacroState &state);
 // The value of a #if expression with what `state` knows: nothing when it depends on what is not known, or can't be

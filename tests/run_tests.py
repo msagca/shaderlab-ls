@@ -1343,6 +1343,47 @@ def main():
         check(user_faded == [], "an include that can't be found leaves what it might define unknown, without an editor: " + str(user_faded))
         client.notify("textDocument/didClose", {"textDocument": {"uri": user_uri}})
         client.request("workspace/symbol", {"query": ""})  # waits for the index to read the closed file again
+    # A declaration's detail is the code as written, and its macros expand as the variant analyzed defines them, as
+    # HLSLSupport.cginc's uint and SV_Target0 do only for some targets.
+    with tempfile.TemporaryDirectory() as temp:
+        folder = pathlib.Path(temp).resolve()
+        (folder / "Platform.hlsl").write_text("\n".join([
+            "#ifndef LEGACY_TARGET",
+            "#define SURFACE PlainSurface",
+            "#else",
+            "#define SURFACE LegacySurface",
+            "#define uint int",
+            "#define SV_Target0 COLOR0",
+            "#endif",
+        ]) + "\n", encoding="utf-8", newline="\n")
+        written_lines = [
+            "#pragma kernel K",
+            '#include "Platform.hlsl"',
+            "#define GROUP_SIZE 64",
+            "struct PlainSurface { float plain; };",
+            "struct LegacySurface { float legacy; };",
+            "struct Output { float4 color : SV_Target0; };",
+            "SURFACE gSurface;",
+            "RWStructuredBuffer<uint> Result;",
+            "uint Pick(uint x) { return x; }",
+            "[numthreads(GROUP_SIZE, 1, 1)]",
+            "void K(uint3 id : SV_DispatchThreadID) { Result[id.x] = gSurface.plain; }",
+        ]
+        (folder / "Written.compute").write_text("\n".join(written_lines) + "\n", encoding="utf-8", newline="\n")
+        written_uri = open_doc(client, folder / "Written.compute")
+        outline = client.request("textDocument/documentSymbol", {"textDocument": {"uri": written_uri}})
+        facts = (find_symbol(outline, "K") or {}).get("shaderlab", {})
+        check(facts.get("attributes") == "[numthreads(GROUP_SIZE, 1, 1)]" and facts.get("numthreads") == "GROUP_SIZE, 1, 1" and
+              facts.get("numthreadsResolved") == [64, 1, 1], "numthreads as written, and its values worked out: " + str(facts))
+        details = {name: (find_symbol(outline, name) or {}).get("detail") for name in ["color", "gSurface", "Pick", "K"]}
+        check(details == {"color": "float4 color : SV_Target0", "gSurface": "SURFACE gSurface", "Pick": "uint Pick(uint x)",
+                          "K": "void K(uint3 id : SV_DispatchThreadID)"}, "details as written, without macros expanded: " + str(details))
+        line = next(i for i, text in enumerate(written_lines) if "gSurface.plain" in text)
+        position = {"line": line, "character": written_lines[line].index("gSurface.plain") + len("gSurface.")}
+        fields = labels(client.request("textDocument/completion", {"textDocument": {"uri": written_uri}, "position": position}))
+        check(fields == {"plain"}, "a macro a false #if defines is not expanded: " + str(fields))
+        client.notify("textDocument/didClose", {"textDocument": {"uri": written_uri}})
+        client.request("workspace/symbol", {"query": ""})  # waits for the index to read the closed file again
     # The macros of included files settle #if as they would in the compile, but those of an #include that may not be
     # compiled are not known, and after an #include of a file not found, nothing not known before is.
     with tempfile.TemporaryDirectory() as temp:

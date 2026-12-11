@@ -584,7 +584,7 @@ namespace {
         if (isPunct(token, '(')) {
           if (i < start + 2 || member[i - 1]->kind != TK::Ident)
             return false;
-          std::string detail = text(member, start, member.size(), end);
+          Text detail = text(member, start, member.size(), end);
           auto decl = addDecl(DeclKind::Function, *member[i - 1], detail, structName, member[0]->span.begin, end);
           if (decl)
             out_.decls[*decl].attributes = attributes(member, start);
@@ -597,7 +597,7 @@ namespace {
     std::string attributes(const std::vector<const T *> &tokens, size_t start) const {
       if (start == 0 || start > tokens.size())
         return "";
-      return text(tokens, 0, start);
+      return text(tokens, 0, start).written;
     }
     // NAME(...) and nothing more: no declaration goes on after that with another identifier.
     static bool isMacroCall(const std::vector<const T *> &statement) {
@@ -641,7 +641,7 @@ namespace {
         if (isPunct(token, '(') && bracket == 0) {
           if (i >= start + 2 && statement[i - 1]->kind == TK::Ident) {
             const T &nameToken = *statement[i - 1];
-            std::string detail = text(statement, start, statement.size(), brace.span.begin);
+            Text detail = text(statement, start, statement.size(), brace.span.begin);
             auto decl = addDecl(DeclKind::Function, nameToken, detail, "", statement[0]->span.begin, brace.span.begin);
             if (decl)
               out_.decls[*decl].attributes = attributes(statement, start);
@@ -700,7 +700,7 @@ namespace {
       if (statement.size() < 2)
         return;
       size_t declEnd = statement.back()->span.end;
-      std::string detail = text(statement, 0, statement.size());
+      Text detail = text(statement, 0, statement.size());
       const T *candidate = nullptr;
       bool stopped = false;
       int nesting = 0;
@@ -733,17 +733,28 @@ namespace {
       if (candidate && identCount >= 2)
         addDecl(kind, *candidate, detail, container, statement.front()->span.begin, declEnd);
     }
-    // The code of tokens[from, to) on one line, for a declaration's detail: from where the first begins to `end`, or
-    // else to where the last ends. Where a macro's use is in it, its expansion stands in its place, so that the detail
-    // declares what the code compiles to.
-    std::string text(const std::vector<const T *> &tokens, size_t from, size_t to, size_t end = std::string_view::npos) const {
+    // A declaration's text on one line: as written, and after its macros are expanded where one is used in it.
+    struct Text {
+      std::string written;
+      std::string expanded; // empty where no macro is used
+      Text(std::string written = {}, std::string expanded = {})
+        : written(std::move(written)), expanded(std::move(expanded)) {}
+    };
+    // The code of tokens[from, to), for a declaration's detail: from where the first begins to `end`, or else to
+    // where the last ends.
+    Text text(const std::vector<const T *> &tokens, size_t from, size_t to, size_t end = std::string_view::npos) const {
       const T &first = *tokens[from];
       if (end == std::string_view::npos)
         end = tokens[to - 1]->span.end;
+      Text result(collapse(src_.substr(first.span.begin, end - first.span.begin)));
       bool expanded = std::any_of(expanded_.lower_bound(first.span.begin), expanded_.end(), [&](size_t at) { return at < end; });
-      if (!expanded)
-        return collapse(src_.substr(first.span.begin, end - first.span.begin));
-      // Tokens from the expansion share the span of the macro's use, so the statement is read by its tokens.
+      if (expanded)
+        result.expanded = expandedText(tokens, from, to);
+      return result;
+    }
+    // The tokens of tokens[from, to) joined with spaces where code has them. Tokens from an expansion share the span of
+    // the macro's use, so they are read by their tokens rather than from the source.
+    static std::string expandedText(const std::vector<const T *> &tokens, size_t from, size_t to) {
       std::string result;
       std::string_view previous;
       for (size_t i = from; i < to; ++i) {
@@ -760,7 +771,7 @@ namespace {
     // `begin` is where the declaration starts, and `end` where its header ends if a comment after it on the same line
     // should count too. The declaration's span runs from `begin` to `end`, or to its name, for the caller to extend to
     // the end of its body. Returns where the declaration is, unless it was declared already.
-    std::optional<size_t> addDecl(DeclKind kind, const T &name, std::string detail, std::string container, size_t begin, size_t end = std::string_view::npos) {
+    std::optional<size_t> addDecl(DeclKind kind, const T &name, Text detail, std::string container, size_t begin, size_t end = std::string_view::npos) {
       // A statement an #else picks up again can finish a second time.
       if (!declared_.insert({name.span.begin, std::string(name.text)}).second)
         return std::nullopt;
@@ -770,7 +781,9 @@ namespace {
       decl.name = std::string(name.text);
       decl.nameSpan = name.span;
       decl.span = {std::min(begin, name.span.begin), std::max(name.span.end, end == std::string_view::npos ? 0 : end)};
-      decl.detail = std::move(detail);
+      // A name a macro's expansion declares is written nowhere, so only the expansion shows what declares it.
+      decl.detail = name.expanded && !detail.expanded.empty() ? detail.expanded : std::move(detail.written);
+      decl.expansion = std::move(detail.expanded);
       decl.container = std::move(container);
       decl.doc = docComment(begin, end);
       out_.decls.push_back(std::move(decl));

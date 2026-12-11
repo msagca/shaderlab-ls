@@ -34,7 +34,12 @@ struct HlslDecl {
   // The whole declaration: from its attributes or type to the end of its body, the ';' after a struct's closing
   // brace or the end of a #define. A declaration whose body never closes ends where its header does.
   Span span;
-  std::string detail; // declaration text, whitespace collapsed; with the expansion of a macro used in it
+  // The declaration's text as written, whitespace collapsed. For one a macro's expansion declares, whose text is only
+  // the macro's use, it is the expansion.
+  std::string detail;
+  // The declaration's text after its macros are expanded, where one is used in it, as the compiler reads it: how the
+  // types of TEXTURE2D(_BaseMap) and real3 n are told. Empty where no macro is used.
+  std::string expansion;
   std::string attributes; // a function's [attributes] as written, whitespace collapsed: [numthreads(8, 8, 1)]
   std::string container; // struct or cbuffer name for fields/members; a method's struct
   std::string doc; // the comment above the declaration, or after it on the same line, without comment markers
@@ -43,6 +48,10 @@ struct HlslDecl {
   // Declared by a macro's expansion, as UNITY_VERTEX_INPUT_INSTANCE_ID declares instanceID: `nameSpan` is then where the
   // macro is used, whose text is not the name.
   bool expanded = false;
+  // The text to read types and signatures from: the expansion, or else the text as written.
+  const std::string &code() const {
+    return expansion.empty() ? detail : expansion;
+  }
 };
 struct HlslScan {
   std::vector<HlslPragma> pragmas;
