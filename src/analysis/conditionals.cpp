@@ -592,6 +592,10 @@ std::vector<Span> inactiveRegions(std::string_view text, Span range, MacroState 
   walk(directivesOf(text, range), true, state, 0, text, range, &regions);
   return regions;
 }
+std::optional<bool> isDefined(const MacroState &state, std::string_view name) {
+  Tri defined = lookup(state, name).defined;
+  return defined == Tri::Maybe ? std::nullopt : std::optional(defined == Tri::Yes);
+}
 void includeFile(std::string_view name, MacroState &state) {
   if (state.include)
     readInclude(name, true, state, 1);

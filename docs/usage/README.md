@@ -39,7 +39,9 @@ Format options:
 `textDocument/documentSymbol` gives a `.shader` file's Shader, Properties, SubShaders, Passes and code blocks, and in
 the code its functions, structs, cbuffers, global variables and `#define`s. A struct's fields and methods, and a
 cbuffer's variables, are its children. Each symbol's `range` is its whole declaration, from its attributes through its
-closing brace, `};` or the end of its `#define`; `selectionRange` is its name.
+closing brace, `};` or the end of its `#define`; `selectionRange` is its name. Its `detail` is the declaration as
+written, without its macros expanded, except for a name that only a macro's expansion declares, such as the
+`instanceID` of `UNITY_VERTEX_INPUT_INSTANCE_ID`: its `detail` is the expansion.
 
 A function at file scope may also carry a `shaderlab` object, which the protocol leaves room for and clients that
 don't know it ignore. An entry point whose function an included file defines gets a symbol of its own, on its

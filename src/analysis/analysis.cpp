@@ -388,17 +388,25 @@ namespace {
     }
     return common;
   }
+  // What the walk of a unit's #if directives found, besides the code it leaves out.
+  struct UnitWalk {
+    std::string message; // why its inactive code is not compiled
+    // What is defined at the end of its code, and of the include blocks before it, in the variant analyzed. Unset
+    // for an include file worked out in the programs that include it.
+    std::optional<MacroState> state;
+  };
   // The code each unit's #if directives leave out of the variant analyzed, worked out with what the compile defines.
   // An include file is worked out in the programs that include it when there are any, and with what it defines
   // itself when not: a condition on anything else is then not known either way.
-  void findInactiveCode(Analysis &a, const AnalyzeOptions &options) {
+  std::vector<UnitWalk> findInactiveCode(Analysis &a, const AnalyzeOptions &options) {
     auto elsewhere = definedElsewhere();
+    std::vector<UnitWalk> walks(a.units.size());
     for (size_t u = 0; u < a.units.size(); ++u) {
       if (a.isGlsl(u))
         continue;
       bool program = a.kind == DocumentKind::Compute || a.isProgram(u);
       HlslUnit &unit = a.units[u];
-      std::string message;
+      std::string &message = walks[u].message;
       std::string includers;
       std::optional<std::vector<Span>> inIncluders;
       if (a.kind == DocumentKind::HlslInclude && !options.includers.empty())
@@ -407,7 +415,7 @@ namespace {
         unit.inactive = std::move(*inIncluders);
         message = "Not compiled where it is included, in the variants checked of " + includers + ".";
       } else {
-        MacroState state = unitState(a, u, options, options.variant, elsewhere);
+        MacroState &state = walks[u].state.emplace(unitState(a, u, options, options.variant, elsewhere));
         // The include blocks a program sees come before it, as Unity compiles them.
         std::vector<size_t> visible = a.visibleUnits(u);
         for (size_t v : visible) {
@@ -428,6 +436,15 @@ namespace {
         message = program ? "Not compiled in the variant checked (" + (variant.empty() ? std::string("no keywords") : "keywords: " + variant) + ")."
                           : "Not compiled: an #if leaves it out.";
       }
+    }
+    return walks;
+  }
+  // Marks the declarations in the code an #if leaves out, and fades that code.
+  void markInactiveCode(Analysis &a, const std::vector<UnitWalk> &walks) {
+    for (size_t u = 0; u < a.units.size(); ++u) {
+      if (a.isGlsl(u))
+        continue;
+      HlslUnit &unit = a.units[u];
       for (HlslDecl &decl : unit.scan.decls) {
         decl.active = std::none_of(unit.inactive.begin(), unit.inactive.end(), [&](Span region) {
           return decl.nameSpan.begin >= region.begin && decl.nameSpan.begin < region.end;
@@ -444,14 +461,16 @@ namespace {
         diagnostic.span = span;
         diagnostic.severity = Severity::Hint;
         diagnostic.unnecessary = true;
-        diagnostic.message = message;
+        diagnostic.message = walks[u].message;
         a.diagnostics.push_back(std::move(diagnostic));
       }
     }
   }
   // Scans each unit again with the macros it sees before its code: those of the files it includes, then those of the
-  // include blocks before it, so that a declaration written with a macro reads as what it expands to.
-  void expandIncludedMacros(Analysis &a, const AnalyzeOptions &options) {
+  // include blocks before it, so that a declaration written with a macro reads as what it expands to. Where the walk
+  // of its #if directives settles whether a macro is defined, its definitions are the ones the variant analyzed
+  // compiles: HLSLSupport.cginc defines uint as int for GLES alone. Where it doesn't, any definition stands.
+  void expandIncludedMacros(Analysis &a, const AnalyzeOptions &options, const std::vector<UnitWalk> &walks) {
     for (size_t u = 0; u < a.units.size(); ++u) {
       if (a.isGlsl(u))
         continue;
@@ -466,7 +485,8 @@ namespace {
       }
       if (included->empty() && blocks.empty())
         continue;
-      auto lookup = [&](std::string_view name) -> const hlsl::Macro * {
+      const std::optional<MacroState> &state = walks[u].state;
+      auto anyDefinition = [&](std::string_view name) -> const hlsl::Macro * {
         auto file = included->find(name);
         const hlsl::Macro *fromFile = file == included->end() ? nullptr : file->second;
         auto block = blocks.find(name);
@@ -474,6 +494,13 @@ namespace {
         if (block != blocks.end() && (!fromFile || !block->second->body.empty() || fromFile->body.empty()))
           return block->second;
         return fromFile;
+      };
+      auto lookup = [&](std::string_view name) -> const hlsl::Macro * {
+        if (!state)
+          return anyDefinition(name);
+        if (auto it = state->macros.find(name); it != state->macros.end())
+          return it->second.get();
+        return isDefined(*state, name) == false ? nullptr : anyDefinition(name);
       };
       a.units[u].scan = scanHlsl(a.text, a.units[u].range, lookup);
     }
@@ -505,7 +532,9 @@ std::shared_ptr<const Analysis> analyze(fs::path path, std::string text, const A
       unit.scan = scanHlsl(analysis->text, unit.range);
     analysis->units.push_back(std::move(unit));
   }
-  expandIncludedMacros(*analysis, options);
+  // The #if walk comes first, as what it finds defined decides how the code's macros expand.
+  std::vector<UnitWalk> walks = findInactiveCode(*analysis, options);
+  expandIncludedMacros(*analysis, options, walks);
   for (size_t i = 0; i < analysis->units.size(); ++i) {
     if (analysis->isGlsl(i))
       continue;
@@ -513,7 +542,7 @@ std::shared_ptr<const Analysis> analyze(fs::path path, std::string text, const A
     if (analysis->kind == DocumentKind::ShaderLab && analysis->isProgram(i))
       checkProgramEntryPoints(*analysis, i);
   }
-  findInactiveCode(*analysis, options);
+  markInactiveCode(*analysis, walks);
   return analysis;
 }
 namespace {

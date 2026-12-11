@@ -560,7 +560,7 @@ namespace {
         return TypeRef{size == 1 ? shape->scalar : shape->scalar + std::to_string(size), {}};
       }
       if (auto member = find(segment.name, {DeclKind::Field, DeclKind::Function}, type.name))
-        return typeInDetail(member->decl->detail, segment.name);
+        return typeInDetail(member->decl->code(), segment.name);
       return std::nullopt;
     }
     // The functions named `name` that a call at `offset` may mean, one for each list of parameter types: of several
@@ -623,7 +623,7 @@ namespace {
     std::optional<size_t> choose(std::string_view name, const std::vector<FoundDecl> &candidates, const std::vector<std::optional<TypeRef>> &arguments, bool more) const {
       std::vector<std::vector<hlsl::Parameter>> lists;
       for (const FoundDecl &candidate : candidates) {
-        auto signature = hlsl::parseSignature(candidate.decl->detail, name);
+        auto signature = hlsl::parseSignature(candidate.decl->code(), name);
         if (!signature)
           return std::nullopt;
         lists.push_back(std::move(signature->parameters));
@@ -684,9 +684,9 @@ namespace {
   private:
     // What tells overloads apart: the types of their parameters.
     static std::string parameterKey(const HlslDecl &decl) {
-      auto signature = hlsl::parseSignature(decl.detail, decl.name);
+      auto signature = hlsl::parseSignature(decl.code(), decl.name);
       if (!signature)
-        return decl.detail;
+        return decl.code();
       std::string key;
       for (const hlsl::Parameter &parameter : signature->parameters)
         key += parameter.type.name + "<" + parameter.type.element + ">,";
@@ -881,7 +881,7 @@ namespace {
       if (auto local = localType(name, offset))
         return canonical(local);
       if (auto global = find(name, {DeclKind::Variable}))
-        return canonical(typeInDetail(global->decl->detail, name));
+        return canonical(typeInDetail(global->decl->code(), name));
       return std::nullopt;
     }
     // `type` with the macros it is written with replaced by the types they stand for: `MY_REAL3` for float3, and
@@ -928,10 +928,10 @@ namespace {
       if (candidates.empty())
         return hlsl::intrinsicType(name, arguments);
       if (auto chosen = choose(name, candidates, arguments, false))
-        return canonical(typeInDetail(candidates[*chosen].decl->detail, name));
+        return canonical(typeInDetail(candidates[*chosen].decl->code(), name));
       std::optional<TypeRef> shared;
       for (const FoundDecl &candidate : candidates) {
-        auto type = canonical(typeInDetail(candidate.decl->detail, name));
+        auto type = canonical(typeInDetail(candidate.decl->code(), name));
         if (!type || (shared && shared->name != type->name))
           return std::nullopt;
         shared = type;
@@ -943,13 +943,13 @@ namespace {
         if (hlsl::numericShape(base.name))
           return TypeRef{base.name, {}}; // a constructor: float3(0, 0, 1)
         if (auto function = find(base.name, {DeclKind::Function}))
-          return typeInDetail(function->decl->detail, base.name);
+          return typeInDetail(function->decl->code(), base.name);
         return std::nullopt;
       }
       if (auto local = localType(base.name, dot))
         return local;
       if (auto global = find(base.name, {DeclKind::Variable}))
-        return typeInDetail(global->decl->detail, base.name);
+        return typeInDetail(global->decl->code(), base.name);
       return std::nullopt;
     }
     // A parameter or local declared before `offset` in the top-level declaration it is in.
